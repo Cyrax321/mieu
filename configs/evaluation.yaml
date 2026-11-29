@@ -1,0 +1,20 @@
+# Evaluation Configuration — Standardized Frozen-Answerer Harness
+evaluation:
+  seed: 42
+  answerer:
+    local_model: "Qwen/Qwen3-8B"
+    local_quantization: "4bit"
+    api_model: "gpt-4.1-mini"
+    max_new_tokens: 256
+    temperature: 0.0
+  benchmarks:
+    locomo:
+      path: "data/raw/locomo10.json"
+      metrics: ["token_f1", "judge_acc", "temporal_f1"]
+      target_overall: 0.80
+      target_temporal: 0.78
+    longmemeval_s:
+      dataset_id: "xiaowu0162/longmemeval-cleaned"
+      metrics: ["accuracy", "knowledge_update_acc", "abstention_acc", "retrieved_tokens"]
+      target_overall: 0.72
+      target_knowledge_update: 0.75
