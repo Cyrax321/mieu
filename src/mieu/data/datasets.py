@@ -130,3 +130,36 @@ class MemCoreSFTDataset:
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
         import torch
 
+        rec = self.records[idx]
+        cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
+        prompt_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands)
+        full_msgs = format_chat_messages(
+            rec["turn_text"], rec["timestamp"], cands, target_json=rec["target_json"]
+        )
+
+        try:
+            prompt_str = self.tokenizer.apply_chat_template(
+                prompt_msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+            full_str = self.tokenizer.apply_chat_template(
+                full_msgs, tokenize=False, add_generation_prompt=False, enable_thinking=False
+            )
+        except TypeError:
+            prompt_str = self.tokenizer.apply_chat_template(
+                prompt_msgs, tokenize=False, add_generation_prompt=True
+            )
+            full_str = self.tokenizer.apply_chat_template(
+                full_msgs, tokenize=False, add_generation_prompt=False
+            )
+
+        prompt_ids = self.tokenizer(
+            prompt_str, truncation=True, max_length=self.max_length, add_special_tokens=False
+        )["input_ids"]
+        full_enc = self.tokenizer(
+            full_str, truncation=True, max_length=self.max_length, add_special_tokens=False
+        )
+        input_ids = full_enc["input_ids"]
+        attention_mask = full_enc["attention_mask"]
+
+        labels = list(input_ids)
+        mask_len = min(len(prompt_ids), len(labels))
