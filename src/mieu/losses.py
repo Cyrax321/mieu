@@ -94,3 +94,27 @@ class MemGateMultiTaskLoss(nn.Module):
         l_adm = self.admission_loss(admission_logits, admission_targets)
         total = self.w_admission * l_adm
         losses: dict[str, torch.Tensor] = {"salience_loss": l_adm}
+
+        if state_gate_logits is not None and state_change_targets is not None:
+            l_sg = self.state_gate_loss(state_gate_logits, state_change_targets)
+            total = total + self.w_state_gate * l_sg
+            losses["state_gate_loss"] = l_sg
+
+        if conflict_logits is not None and conflict_targets is not None:
+            l_conf = self.conflict_loss(conflict_logits, conflict_targets.float())
+            total = total + self.w_conflict * l_conf
+            losses["conflict_loss"] = l_conf
+
+        if query_embs is not None and pos_embs is not None and query_embs.size(0) > 1:
+            l_ret = self.retrieval_loss(query_embs, pos_embs)
+            total = total + self.w_retrieval * l_ret
+            losses["retrieval_loss"] = l_ret
+
+        if cls_hidden is not None and teacher_cls_hidden is not None and self.anchor_weight > 0:
+            l_anc = self.anchor_loss(cls_hidden, teacher_cls_hidden)
+            total = total + self.anchor_weight * l_anc
+            losses["anchor_loss"] = l_anc
+
+        losses["total_loss"] = total
+        return losses
+
