@@ -97,3 +97,36 @@ class MemoryOperationBatch:
     operations: list[MemoryOperation] = field(default_factory=list)
     raw_text: str = ""
 
+    @property
+    def is_noop(self) -> bool:
+        return not self.operations or all(op.op == "NOOP" for op in self.operations)
+
+    def to_json(self) -> str:
+        return json.dumps([op.to_dict() for op in self.operations], ensure_ascii=False)
+
+
+def _extract_json_payload(raw_text: str) -> str:
+    """Strip markdown fences or Qwen3 <think> blocks if present."""
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+    fence_match = re.search(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.DOTALL)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    return cleaned
+
+
+def parse_memory_operations(raw_text: str) -> MemoryOperationBatch:
+    """Parse MemCore JSON output into validated MemoryOperationBatch."""
+    payload = _extract_json_payload(raw_text)
+    if not payload:
+        raise ValueError("Empty MemCore output")
+
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed JSON in MemCore output: {exc}") from exc
+
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        raise ValueError(f"Expected JSON list or object, got {type(parsed).__name__}")
+
