@@ -178,3 +178,48 @@ class MemLitePipeline:
         reranked: list[tuple[float, MemoryAtom, float, float]] = []
         if scored_cands:
             for atom, rrf_norm in scored_cands:
+                c_prob = self._score_conflict(gate_input, atom) if self.use_conflict_reranker else 0.0
+                combined = self.rerank_rrf_weight * rrf_norm + self.rerank_conflict_weight * c_prob
+                reranked.append((combined, atom, c_prob, rrf_norm))
+            reranked.sort(key=lambda x: x[0], reverse=True)
+
+            max_dense_sim = max(r[3] for r in reranked)
+            sims_sorted = sorted((r[3] for r in reranked), reverse=True)
+            sim_gap = sims_sorted[0] - sims_sorted[1] if len(sims_sorted) > 1 else sims_sorted[0]
+            max_conflict_prob = max(r[2] for r in reranked)
+        else:
+            max_dense_sim = 0.0
+            sim_gap = 0.0
+            max_conflict_prob = 0.0
+
+        state_change_prob = (
+            self._score_state_change(salience_prob, max_dense_sim, max_conflict_prob, sim_gap)
+            if self.use_state_conditioned_gate
+            else salience_prob
+        )
+        t_rerank = (time.perf_counter() - t_rerank_start) * 1000.0
+
+        if self.use_state_conditioned_gate and state_change_prob < self.admission_threshold:
+            self.skipped_turns += 1
+            self.skipped_redundant_fact += 1
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            return IngestResult(
+                skipped_by_gate=True,
+                write_prob=state_change_prob,
+                created_atom_ids=[],
+                operations=[MemoryOperation(op="NOOP")],
+                gate_ms=t_gate,
+                rerank_ms=t_rerank,
+                core_ms=0.0,
+                total_ms=total_ms,
+                skip_reason="redundant_fact",
+                salience_prob=salience_prob,
+                state_change_prob=state_change_prob,
+            )
+
+        top_reranked = reranked[: self.top_k_candidates]
+        candidates = [r[1] for r in top_reranked]
+        conflict_probs = [r[2] for r in top_reranked] if self.use_conflict_reranker and top_reranked else None
+
+        t1 = time.perf_counter()
+        ctx_str = short_context or " | ".join(prev_list)
