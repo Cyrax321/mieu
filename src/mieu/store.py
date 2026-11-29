@@ -184,3 +184,65 @@ class SQLiteMemoryStore:
             if op.op == "ADD":
                 aid = self.add_atom(
                     MemoryAtom(
+                        entity=op.entity,
+                        relation=op.relation,
+                        value=op.value,
+                        t_valid=op.t_valid,
+                        t_invalid=op.t_invalid,
+                        source_turn_id=turn_id,
+                        episodic_summary=op.episodic_summary,
+                    ),
+                    embedding=emb,
+                )
+                created_ids.append(aid)
+            elif op.op == "UPDATE":
+                if op.target_id:
+                    self.invalidate_atom(op.target_id, op.t_valid)
+                aid = self.add_atom(
+                    MemoryAtom(
+                        entity=op.entity,
+                        relation=op.relation,
+                        value=op.value,
+                        t_valid=op.t_valid,
+                        t_invalid=None,
+                        source_turn_id=turn_id,
+                        episodic_summary=op.episodic_summary,
+                    ),
+                    embedding=emb,
+                )
+                created_ids.append(aid)
+            elif op.op == "DELETE":
+                if op.target_id:
+                    inv_ts = op.t_invalid or op.t_valid or "9999-12-31"
+                    self.invalidate_atom(op.target_id, inv_ts)
+        return created_ids
+
+    def _row_to_atom(self, row: sqlite3.Row) -> MemoryAtom:
+        return MemoryAtom(
+            atom_id=row["atom_id"],
+            entity=row["entity"],
+            relation=row["relation"],
+            value=row["value"],
+            t_valid=row["t_valid"],
+            t_invalid=row["t_invalid"],
+            source_turn_id=row["source_turn_id"],
+            episodic_summary=row["episodic_summary"],
+        )
+
+    def list_atoms(self, active_only: bool = True) -> list[MemoryAtom]:
+        cur = self.conn.cursor()
+        if active_only:
+            rows = cur.execute("SELECT * FROM atoms WHERE t_invalid IS NULL").fetchall()
+        else:
+            rows = cur.execute("SELECT * FROM atoms").fetchall()
+        return [self._row_to_atom(r) for r in rows]
+
+    def query_as_of(self, as_of_date: str) -> list[MemoryAtom]:
+        """Return all atoms valid at a specific point in time."""
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT * FROM atoms
+            WHERE t_valid <= ? AND (t_invalid IS NULL OR t_invalid > ?)
+            """,
+            (as_of_date, as_of_date),
