@@ -202,3 +202,8 @@ class MemCoreEngine:
                 pad_token_id=self.tokenizer.pad_token_id,
             )
             prompt_len = inputs["input_ids"].shape[1]
+            results: list[MemoryOperationBatch] = []
+            for row in gen_ids:
+                raw_text = self.tokenizer.decode(row[prompt_len:], skip_special_tokens=True).strip()
+                results.append(parse_memory_operations(raw_text))
+            return results
