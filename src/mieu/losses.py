@@ -142,3 +142,7 @@ def dpo_with_sft_loss(
 
     return {
         "total_loss": total_loss,
+        "dpo_loss": dpo_loss,
+        "sft_reg_loss": chosen_nll_loss,
+        "reward_accuracy": reward_acc,
+    }
