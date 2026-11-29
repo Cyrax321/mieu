@@ -18,3 +18,23 @@ def extract_ngrams(tokens: list[str], n: int = 13) -> set[tuple[str, ...]]:
     return {tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
 
 
+class ContaminationFirewall:
+    """Detects and blocks any training example overlapping >=13-grams with held-out evals."""
+
+    def __init__(self, ngram_size: int = 13) -> None:
+        self.ngram_size = ngram_size
+        self._eval_ngrams: set[tuple[str, ...]] = set()
+
+    def index_eval_texts(self, texts: Iterable[str]) -> int:
+        """Index held-out evaluation texts. Returns total unique n-grams indexed."""
+        for text in texts:
+            tokens = normalize_tokens(text)
+            self._eval_ngrams.update(extract_ngrams(tokens, self.ngram_size))
+        return len(self._eval_ngrams)
+
+    def is_contaminated(self, text: str) -> bool:
+        """Return True if text shares any n-gram with indexed eval texts."""
+        if not self._eval_ngrams:
+            return False
+        tokens = normalize_tokens(text)
+        ngrams = extract_ngrams(tokens, self.ngram_size)
