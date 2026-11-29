@@ -166,3 +166,45 @@ class ONNXMemGate:
             else None
         )
         self.state_gate_session = (
+            ort.InferenceSession(str(state_gate_onnx_path), sess_options=opts, providers=prov)
+            if state_gate_onnx_path is not None
+            else None
+        )
+
+    def predict(
+        self, input_ids: np.ndarray, attention_mask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Stage 1a: return (salience_probs, salience_logits, embeddings)."""
+        logits, embeddings = self.encode_session.run(
+            ["admission_logit", "embedding"],
+            {
+                "input_ids": input_ids.astype(np.int64),
+                "attention_mask": attention_mask.astype(np.int64),
+            },
+        )
+        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -50.0, 50.0)))
+        return probs, logits, embeddings
+
+    def predict_conflict(
+        self, input_ids: np.ndarray, attention_mask: np.ndarray
+    ) -> np.ndarray:
+        """Stage 1.5: return conflict probabilities for (turn, candidate) pairs."""
+        if self.conflict_session is None:
+            raise RuntimeError("ONNXMemGate was initialized without conflict_onnx_path")
+        (logits,) = self.conflict_session.run(
+            ["conflict_logit"],
+            {
+                "input_ids": input_ids.astype(np.int64),
+                "attention_mask": attention_mask.astype(np.int64),
+            },
+        )
+        return 1.0 / (1.0 + np.exp(-np.clip(logits, -50.0, 50.0)))
+
+    def predict_state_change(self, state_features: np.ndarray) -> np.ndarray:
+        """Stage 1b: map z=[salience_logit, max_dense_sim, max_conflict_prob, sim_gap] -> prob."""
+        if self.state_gate_session is None:
+            raise RuntimeError("ONNXMemGate was initialized without state_gate_onnx_path")
+        (logits,) = self.state_gate_session.run(
+            ["write_logit"],
+            {"state_features": state_features.astype(np.float32)},
+        )
