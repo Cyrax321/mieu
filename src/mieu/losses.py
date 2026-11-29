@@ -70,3 +70,27 @@ class MemGateMultiTaskLoss(nn.Module):
         self.admission_loss = AsymmetricFocalLoss(alpha=focal_alpha, gamma=focal_gamma)
         self.state_gate_loss = AsymmetricFocalLoss(alpha=focal_alpha, gamma=focal_gamma)
         self.conflict_loss = nn.BCEWithLogitsLoss()
+        self.retrieval_loss = InfoNCELoss(temperature=infonce_temp)
+        self.anchor_loss = EmbeddingAnchorLoss()
+        self.w_admission = w_admission
+        self.w_state_gate = w_state_gate
+        self.w_conflict = w_conflict
+        self.w_retrieval = w_retrieval
+        self.anchor_weight = anchor_weight
+
+    def forward(
+        self,
+        admission_logits: torch.Tensor,
+        admission_targets: torch.Tensor,
+        conflict_logits: torch.Tensor | None = None,
+        conflict_targets: torch.Tensor | None = None,
+        query_embs: torch.Tensor | None = None,
+        pos_embs: torch.Tensor | None = None,
+        state_gate_logits: torch.Tensor | None = None,
+        state_change_targets: torch.Tensor | None = None,
+        cls_hidden: torch.Tensor | None = None,
+        teacher_cls_hidden: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        l_adm = self.admission_loss(admission_logits, admission_targets)
+        total = self.w_admission * l_adm
+        losses: dict[str, torch.Tensor] = {"salience_loss": l_adm}
