@@ -122,3 +122,65 @@ class SQLiteMemoryStore:
         cur.execute(
             """
             INSERT INTO atoms (
+                atom_id, entity, relation, value, t_valid, t_invalid,
+                source_turn_id, episodic_summary, embedding
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                atom_id,
+                atom.entity,
+                atom.relation,
+                atom.value,
+                atom.t_valid,
+                atom.t_invalid,
+                atom.source_turn_id,
+                atom.episodic_summary,
+                self._serialize_emb(embedding),
+            ),
+        )
+        rel_indexed = (
+            f"{atom.relation.replace('_', ' ')} {atom.relation}"
+            if "_" in atom.relation
+            else atom.relation
+        )
+        cur.execute(
+            """
+            INSERT INTO atoms_fts (atom_id, entity, relation, value, episodic_summary)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                atom_id,
+                atom.entity,
+                rel_indexed,
+                atom.value,
+                atom.episodic_summary or "",
+            ),
+        )
+        self.conn.commit()
+        return atom_id
+
+    def invalidate_atom(self, atom_id: str, t_invalid: str) -> bool:
+        """Soft-invalidate an atom by setting t_invalid (preserves history)."""
+        cur = self.conn.cursor()
+        cur.execute(
+            "UPDATE atoms SET t_invalid = ? WHERE atom_id = ? AND t_invalid IS NULL",
+            (t_invalid, atom_id),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def apply_operations(
+        self,
+        batch: MemoryOperationBatch,
+        turn_id: str | None = None,
+        embeddings: Sequence[np.ndarray | None] | None = None,
+    ) -> list[str]:
+        """Apply AUDN operations atomically, returning newly created atom IDs."""
+        created_ids: list[str] = []
+        for idx, op in enumerate(batch.operations):
+            if op.op == "NOOP":
+                continue
+            emb = embeddings[idx] if embeddings and idx < len(embeddings) else None
+            if op.op == "ADD":
+                aid = self.add_atom(
+                    MemoryAtom(
