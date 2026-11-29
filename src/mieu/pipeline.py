@@ -223,3 +223,48 @@ class MemLitePipeline:
 
         t1 = time.perf_counter()
         ctx_str = short_context or " | ".join(prev_list)
+        batch = self.core.consolidate(
+            turn_text=turn_text,
+            timestamp=timestamp,
+            candidates=candidates,
+            short_context=ctx_str,
+            candidate_conflict_probs=conflict_probs,
+        )
+        t_core = (time.perf_counter() - t1) * 1000.0
+
+        op_embs = [turn_emb for _ in batch.operations]
+        created_ids = self.store.apply_operations(batch, turn_id=turn_id, embeddings=op_embs)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+
+        return IngestResult(
+            skipped_by_gate=False,
+            write_prob=state_change_prob,
+            created_atom_ids=created_ids,
+            operations=batch.operations,
+            gate_ms=t_gate,
+            rerank_ms=t_rerank,
+            core_ms=t_core,
+            total_ms=total_ms,
+            skip_reason=None,
+            salience_prob=salience_prob,
+            state_change_prob=state_change_prob,
+            reranked_candidates=(
+                list(zip(candidates, conflict_probs)) if conflict_probs is not None else None
+            ),
+        )
+
+    def retrieve_memories(self, query: str, top_k: int = 8) -> list[str]:
+        """Bi-temporal query-time retrieval formatting active & superseded memories."""
+        _, q_emb = self.gate.score_turn(format_gate_input(query, ""))
+        return self.store.query_memory(query_text=query, query_embedding=q_emb, top_k=top_k)
+
+    @property
+    def skip_rate(self) -> float:
+        return self.skipped_turns / max(1, self.total_turns)
+
+    @property
+    def compression_ratio(self) -> float:
+        if self.raw_chars_ingested == 0:
+            return 0.0
+        stored = self.store.total_compact_chars()
+        return max(0.0, 1.0 - (stored / self.raw_chars_ingested))
