@@ -208,3 +208,45 @@ class ONNXMemGate:
             ["write_logit"],
             {"state_features": state_features.astype(np.float32)},
         )
+        return 1.0 / (1.0 + np.exp(-np.clip(logits, -50.0, 50.0)))
+
+
+class ONNXMemGateEncodeWrapper(nn.Module):
+    """Stage-1a ONNX export wrapper."""
+
+    def __init__(self, model: MemGateModel) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        out: dict[str, Any] = self.model(input_ids=input_ids, attention_mask=attention_mask)
+        return out["salience_logit"], out["embedding"]
+
+
+class ONNXMemGateConflictWrapper(nn.Module):
+    """Stage-1.5 ONNX export wrapper."""
+
+    def __init__(self, model: MemGateModel) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+    ) -> torch.Tensor:
+        out: dict[str, Any] = self.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            conflict_input_ids=input_ids,
+            conflict_attention_mask=attention_mask,
+        )
+        return out["conflict_logit"]
+
+
+class ONNXMemGateStateWrapper(nn.Module):
+    """Stage-1b ONNX export wrapper for the 4-d state-conditioned novelty MLP."""
+
+    def __init__(self, model: MemGateModel) -> None:
+        super().__init__()
+        self.model = model
