@@ -46,3 +46,27 @@ class EmbeddingAnchorLoss(nn.Module):
     """Cosine anchor loss keeping fine-tuned 768-d CLS aligned with frozen pretrained teacher."""
 
     def forward(
+        self, finetuned_cls: torch.Tensor, frozen_teacher_cls: torch.Tensor
+    ) -> torch.Tensor:
+        cos = F.cosine_similarity(finetuned_cls, frozen_teacher_cls.detach(), dim=-1)
+        return (1.0 - cos).mean()
+
+
+class MemGateMultiTaskLoss(nn.Module):
+    """Combined multi-task loss for MemGate-149M v2 (salience + state_gate + conflict + anchor)."""
+
+    def __init__(
+        self,
+        focal_alpha: float = 0.65,
+        focal_gamma: float = 2.0,
+        infonce_temp: float = 0.05,
+        w_admission: float = 1.0,
+        w_state_gate: float = 1.0,
+        w_conflict: float = 0.5,
+        w_retrieval: float = 0.5,
+        anchor_weight: float = 0.25,
+    ) -> None:
+        super().__init__()
+        self.admission_loss = AsymmetricFocalLoss(alpha=focal_alpha, gamma=focal_gamma)
+        self.state_gate_loss = AsymmetricFocalLoss(alpha=focal_alpha, gamma=focal_gamma)
+        self.conflict_loss = nn.BCEWithLogitsLoss()
