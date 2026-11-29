@@ -246,3 +246,65 @@ class SQLiteMemoryStore:
             WHERE t_valid <= ? AND (t_invalid IS NULL OR t_invalid > ?)
             """,
             (as_of_date, as_of_date),
+        ).fetchall()
+        return [self._row_to_atom(r) for r in rows]
+
+    def retrieve_with_scores(
+        self,
+        query: str,
+        query_embedding: np.ndarray | None = None,
+        top_k: int = 8,
+        include_superseded: bool = False,
+    ) -> list[tuple[MemoryAtom, float]]:
+        """Hybrid BM25 (FTS5) + Dense Cosine retrieval returning (MemoryAtom, norm_rrf_score)."""
+        cur = self.conn.cursor()
+        active_only = not include_superseded
+        where_active = "AND a.t_invalid IS NULL" if active_only else ""
+
+        bm25_ranks: dict[str, int] = {}
+        fts_query = sanitize_fts5_query(query)
+        if fts_query:
+            rows = cur.execute(
+                f"""
+                SELECT f.atom_id, bm25(atoms_fts) AS score
+                FROM atoms_fts f
+                JOIN atoms a ON a.atom_id = f.atom_id
+                WHERE atoms_fts MATCH ? {where_active}
+                ORDER BY score ASC
+                LIMIT ?
+                """,
+                (fts_query, top_k * 3),
+            ).fetchall()
+            for rank, row in enumerate(rows, start=1):
+                bm25_ranks[row["atom_id"]] = rank
+
+        dense_ranks: dict[str, int] = {}
+        if query_embedding is not None:
+            q_vec = np.asarray(query_embedding, dtype=np.float32).reshape(-1)
+            q_norm = np.linalg.norm(q_vec)
+            if q_norm > 0:
+                q_vec = q_vec / q_norm
+            sql = "SELECT atom_id, embedding FROM atoms WHERE embedding IS NOT NULL"
+            if active_only:
+                sql += " AND t_invalid IS NULL"
+            emb_rows = cur.execute(sql).fetchall()
+            scored: list[tuple[float, str]] = []
+            for row in emb_rows:
+                vec = self._deserialize_emb(row["embedding"])
+                if vec is not None and vec.shape == q_vec.shape:
+                    scored.append((float(np.dot(q_vec, vec)), row["atom_id"]))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            for rank, (_, aid) in enumerate(scored[: top_k * 3], start=1):
+                dense_ranks[aid] = rank
+
+        all_ids = set(bm25_ranks) | set(dense_ranks)
+        if not all_ids:
+            fallback = self.list_atoms(active_only=active_only)[:top_k]
+            return [(a, 0.0) for a in fallback]
+
+        rrf_scores: list[tuple[float, str]] = []
+        max_possible = (self.bm25_weight + self.dense_weight) / (self.rrf_k + 1)
+        for aid in all_ids:
+            score = 0.0
+            if aid in bm25_ranks:
+                score += self.bm25_weight / (self.rrf_k + bm25_ranks[aid])
