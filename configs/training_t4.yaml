@@ -38,3 +38,20 @@ memcore_sft:
   max_grad_norm: 1.0
   max_seq_length: 2048
   eval_steps: 250
+  save_steps: 250
+  output_dir: "checkpoints/memcore-600m-sft"
+
+memcore_dpo:
+  use_lora: true
+  beta: 0.1
+  sft_reg_lambda: 0.05
+  epochs: 1
+  micro_batch_size: 2
+  gradient_accumulation_steps: 16
+  learning_rate: 2.0e-5
+  warmup_ratio: 0.10
+  max_grad_norm: 1.0
+  max_seq_length: 1536
+  eval_steps: 200
+  save_steps: 200
+  output_dir: "checkpoints/memcore-600m-dpo"
