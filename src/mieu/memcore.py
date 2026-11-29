@@ -134,3 +134,37 @@ class MemCoreEngine:
                 tokenize=False,
                 add_generation_prompt=True,
                 enable_thinking=self.config.enable_thinking,
+            )
+        except TypeError:
+            return self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+
+    def consolidate(
+        self,
+        turn_text: str,
+        timestamp: str,
+        candidates: Sequence[MemoryAtom] | None = None,
+        short_context: str = "",
+        candidate_conflict_probs: Sequence[float] | None = None,
+    ) -> MemoryOperationBatch:
+        """Run deterministic consolidation for a single turn."""
+        import torch
+
+        with torch.inference_mode():
+            prompt = self._render_prompt(
+                turn_text, timestamp, candidates, short_context, candidate_conflict_probs
+            )
+            inputs = self.tokenizer(
+                prompt,
+                return_tensors="pt",
+                truncation=True,
+                max_length=self.config.max_seq_length,
+            ).to(self.device)
+
+            gen_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=self.config.max_new_tokens,
+                do_sample=self.config.temperature > 0.0,
