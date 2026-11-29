@@ -18,3 +18,23 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+train = [
+    "torch>=2.3.0",
+    "transformers>=4.51.0",
+    "datasets>=2.20.0",
+    "peft>=0.12.0",
+    "accelerate>=0.34.0",
+    "bitsandbytes>=0.43.0; sys_platform == 'linux'",
+    "scikit-learn>=1.4.0",
+    "tqdm>=4.66.0",
+]
+export = [
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+]
+eval = [
+    "openai>=1.40.0",
+    "requests>=2.31.0",
+    "tqdm>=4.66.0",
+]
