@@ -118,3 +118,27 @@ class MemGateMultiTaskLoss(nn.Module):
         losses["total_loss"] = total
         return losses
 
+
+def dpo_with_sft_loss(
+    policy_chosen_logps: torch.Tensor,
+    policy_rejected_logps: torch.Tensor,
+    ref_chosen_logps: torch.Tensor,
+    ref_rejected_logps: torch.Tensor,
+    chosen_nll_loss: torch.Tensor,
+    beta: float = 0.1,
+    sft_reg_lambda: float = 0.05,
+) -> dict[str, torch.Tensor]:
+    """Contrastive DPO loss with auxiliary SFT NLL regularization to prevent schema drift."""
+    pi_logratios = policy_chosen_logps - policy_rejected_logps
+    ref_logratios = ref_chosen_logps - ref_rejected_logps
+    logits = beta * (pi_logratios - ref_logratios)
+    dpo_loss = -F.logsigmoid(logits).mean()
+    total_loss = dpo_loss + sft_reg_lambda * chosen_nll_loss
+
+    with torch.no_grad():
+        chosen_rewards = beta * (policy_chosen_logps - ref_chosen_logps)
+        rejected_rewards = beta * (policy_rejected_logps - ref_rejected_logps)
+        reward_acc = (chosen_rewards > rejected_rewards).float().mean()
+
+    return {
+        "total_loss": total_loss,
