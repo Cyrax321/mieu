@@ -18,3 +18,14 @@ evaluation:
       metrics: ["accuracy", "knowledge_update_acc", "abstention_acc", "retrieved_tokens"]
       target_overall: 0.72
       target_knowledge_update: 0.75
+      target_abstention: 0.85
+    memoryagentbench:
+      dataset_id: "ai-hyz/MemoryAgentBench"
+      splits: ["AR", "TTL", "LRU", "CR"]
+      metrics: ["substring_em", "exact_match", "judge_f1"]
+  efficiency:
+    target_retrieval_p50_ms: 50.0
+    target_amortized_write_p50_ms: 120.0
+    target_compression_ratio: 0.55
+    target_peak_ram_mb: 800.0
+    target_schema_validity: 0.995
