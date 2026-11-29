@@ -38,3 +38,17 @@ class ContaminationFirewall:
             return False
         tokens = normalize_tokens(text)
         ngrams = extract_ngrams(tokens, self.ngram_size)
+        return bool(ngrams & self._eval_ngrams)
+
+    def filter_examples(
+        self, examples: Iterable[dict], text_key: str = "turn_text"
+    ) -> tuple[list[dict], int]:
+        """Filter out contaminated examples, returning (clean_list, num_removed)."""
+        clean: list[dict] = []
+        removed = 0
+        for ex in examples:
+            if self.is_contaminated(str(ex.get(text_key, ""))):
+                removed += 1
+            else:
+                clean.append(ex)
+        return clean, removed
