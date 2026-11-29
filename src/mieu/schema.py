@@ -196,3 +196,7 @@ def validate_temporal_consistency(
             active_triples.add(triple)
             if op.t_valid > turn_timestamp:
                 errors.append(
+                    f"ADD t_valid '{op.t_valid}' is in the future vs turn '{turn_timestamp}'"
+                )
+
+    return errors
