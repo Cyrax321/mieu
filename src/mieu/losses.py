@@ -22,3 +22,27 @@ class AsymmetricFocalLoss(nn.Module):
         bce = F.binary_cross_entropy_with_logits(logits, targets, reduction="none")
         probs = torch.sigmoid(logits)
         p_t = probs * targets + (1.0 - probs) * (1.0 - targets)
+        alpha_t = self.alpha * targets + (1.0 - self.alpha) * (1.0 - targets)
+        focal_weight = alpha_t * (1.0 - p_t).pow(self.gamma)
+        return (focal_weight * bce).mean()
+
+
+class InfoNCELoss(nn.Module):
+    """In-batch MultipleNegativesRankingLoss for dense retrieval."""
+
+    def __init__(self, temperature: float = 0.05) -> None:
+        super().__init__()
+        self.temperature = temperature
+
+    def forward(self, query_embs: torch.Tensor, pos_embs: torch.Tensor) -> torch.Tensor:
+        q = F.normalize(query_embs, p=2, dim=-1)
+        p = F.normalize(pos_embs, p=2, dim=-1)
+        logits = torch.matmul(q, p.T) / self.temperature
+        labels = torch.arange(q.size(0), device=q.device)
+        return F.cross_entropy(logits, labels)
+
+
+class EmbeddingAnchorLoss(nn.Module):
+    """Cosine anchor loss keeping fine-tuned 768-d CLS aligned with frozen pretrained teacher."""
+
+    def forward(
