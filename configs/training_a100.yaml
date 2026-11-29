@@ -18,3 +18,23 @@ memgate_sft:
   loss_weights:
     admission_focal: 1.0
     conflict_bce: 0.5
+    retrieval_infonce: 0.5
+  eval_steps: 250
+  save_steps: 250
+  output_dir: "checkpoints/memgate-149m"
+
+memcore_sft:
+  use_lora: false
+  epochs: 3
+  micro_batch_size: 8
+  gradient_accumulation_steps: 8
+  learning_rate: 2.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  max_grad_norm: 1.0
+  max_seq_length: 4096
+  eval_steps: 250
+  save_steps: 250
+  output_dir: "checkpoints/memcore-600m-sft"
+
+memcore_dpo:
