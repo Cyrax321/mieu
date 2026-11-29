@@ -88,3 +88,48 @@ class MemLitePipeline:
         elif gate_sal is not None:
             self.salience_threshold = float(gate_sal)
         else:
+            self.salience_threshold = self.admission_threshold
+
+        self.use_conflict_reranker = use_conflict_reranker
+        self.use_state_conditioned_gate = use_state_conditioned_gate
+        self.rrf_retrieve_k = rrf_retrieve_k
+        self.top_k_candidates = top_k_candidates
+        self.rerank_rrf_weight = rerank_rrf_weight
+        self.rerank_conflict_weight = rerank_conflict_weight
+
+        self._recent_turns: deque[str] = deque(maxlen=2)
+
+        self.total_turns = 0
+        self.skipped_turns = 0
+        self.skipped_low_salience = 0
+        self.skipped_redundant_fact = 0
+        self.raw_chars_ingested = 0
+
+    def _score_conflict(self, gate_input: str, candidate: MemoryAtom) -> float:
+        scorer = getattr(self.gate, "score_conflict", None)
+        if callable(scorer):
+            cand_text = f"{candidate.entity} | {candidate.relation} | {candidate.value}"
+            return float(scorer(gate_input, cand_text))
+        return 0.0
+
+    def _score_state_change(
+        self,
+        salience_prob: float,
+        max_dense_sim: float,
+        max_conflict_prob: float,
+        sim_gap: float,
+    ) -> float:
+        scorer = getattr(self.gate, "score_state_change", None)
+        if callable(scorer):
+            p = min(max(salience_prob, 1e-6), 1.0 - 1e-6)
+            sal_logit = math.log(p / (1.0 - p))
+            return float(scorer([sal_logit, max_dense_sim, max_conflict_prob, sim_gap]))
+        return salience_prob
+
+    def ingest_turn(
+        self,
+        turn_text: str,
+        timestamp: str,
+        turn_id: str | None = None,
+        short_context: str = "",
+    ) -> IngestResult:
