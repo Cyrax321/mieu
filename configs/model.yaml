@@ -38,3 +38,15 @@ memcore:
   max_seq_length: 2048
   max_new_tokens: 320
   enable_thinking: false
+  temperature: 0.0
+  schema_version: "E-R-V-T-v1"
+  allowed_ops: ["ADD", "UPDATE", "DELETE", "NOOP"]
+
+store:
+  backend: "sqlite"
+  fts_enabled: true
+  vector_dim: 256
+  hybrid_rrf_k: 60
+  bm25_weight: 0.4
+  dense_weight: 0.6
+  top_k_retrieve: 8
