@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mieu"
+version = "1.0.0"
+description = "MIEU-M1-Mini: Decoupled sub-1B bi-temporal agent memory system (MIEU-M1-Nano + MemCore-600M)"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+authors = [
+    {name = "MIA-01 Specialized Lightweight Intelligence"}
+]
+dependencies = [
+    "numpy>=1.26.0",
+    "onnxruntime>=1.19.0",
+    "pyyaml>=6.0",
+]
+
