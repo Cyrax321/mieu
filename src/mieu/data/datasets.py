@@ -163,3 +163,36 @@ class MemCoreSFTDataset:
 
         labels = list(input_ids)
         mask_len = min(len(prompt_ids), len(labels))
+        for i in range(mask_len):
+            labels[i] = -100
+
+        return {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attention_mask, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+
+
+def make_causal_lm_collator(pad_token_id: int):
+    import torch
+
+    def collate(batch: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+        max_len = max(b["input_ids"].size(0) for b in batch)
+        input_ids, attention_mask, labels = [], [], []
+        for b in batch:
+            pad_len = max_len - b["input_ids"].size(0)
+            input_ids.append(
+                torch.cat([b["input_ids"], torch.full((pad_len,), pad_token_id, dtype=torch.long)])
+            )
+            attention_mask.append(
+                torch.cat([b["attention_mask"], torch.zeros(pad_len, dtype=torch.long)])
+            )
+            labels.append(
+                torch.cat([b["labels"], torch.full((pad_len,), -100, dtype=torch.long)])
+            )
+        return {
+            "input_ids": torch.stack(input_ids),
+            "attention_mask": torch.stack(attention_mask),
+            "labels": torch.stack(labels),
+        }
+
