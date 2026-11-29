@@ -64,3 +64,36 @@ class MemGateDataset:
             rec.get("timestamp", ""),
             prev_turns=rec.get("prev_turns"),
         )
+        cands = rec.get("candidates", [])
+        cand_text = (
+            " | ".join(f"{c.get('entity')}:{c.get('relation')}={c.get('value')}" for c in cands[:3])
+            if cands
+            else "none"
+        )
+        pair_text = f"Turn: {turn_text} [SEP] Candidate: {cand_text}"
+        return {
+            "idx": idx,
+            "turn_text": turn_text,
+            "pair_text": pair_text,
+            "is_write": int(rec["is_write"]),
+            "salience_label": int(rec.get("salience_label", rec["is_write"])),
+            "state_change_label": int(rec.get("state_change_label", rec["is_write"])),
+            "state_features": list(rec.get("state_features", [0.0, 0.0, 0.0])),
+            "has_conflict": int(rec.get("has_conflict", 0)),
+        }
+
+
+def make_memgate_collator(tokenizer: Any, max_length: int = 1024):
+    import torch
+
+    def collate(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+        turns = [b["turn_text"] for b in batch]
+        pairs = [b["pair_text"] for b in batch]
+        enc_t = tokenizer(
+            turns, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+        )
+        enc_p = tokenizer(
+            pairs, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+        )
+        return {
+            "indices": torch.tensor([b["idx"] for b in batch], dtype=torch.long),
