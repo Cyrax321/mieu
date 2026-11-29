@@ -18,3 +18,23 @@ def main() -> None:
     p_add.add_argument("--entity", default="user")
     p_add.add_argument("--relation", required=True)
     p_add.add_argument("--value", required=True)
+    p_add.add_argument("--t-valid", required=True)
+
+    p_query = sub.add_parser("query", help="Retrieve memories via FTS5 BM25")
+    p_query.add_argument("text", type=str)
+    p_query.add_argument("--top-k", type=int, default=5)
+    p_query.add_argument("--active-only", action="store_true")
+
+    sub.add_parser("stats", help="Show store statistics")
+
+    args = parser.parse_args()
+    store = SQLiteMemoryStore(args.db)
+
+    if args.command == "add":
+        aid = store.add_atom(
+            MemoryAtom(
+                entity=args.entity,
+                relation=args.relation,
+                value=args.value,
+                t_valid=args.t_valid,
+            )
