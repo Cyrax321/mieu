@@ -250,3 +250,6 @@ class ONNXMemGateStateWrapper(nn.Module):
     def __init__(self, model: MemGateModel) -> None:
         super().__init__()
         self.model = model
+
+    def forward(self, state_features: torch.Tensor) -> torch.Tensor:
+        return self.model.forward_state_gate(state_features)
