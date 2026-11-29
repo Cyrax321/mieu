@@ -196,3 +196,4 @@ def make_causal_lm_collator(pad_token_id: int):
             "labels": torch.stack(labels),
         }
 
+    return collate
