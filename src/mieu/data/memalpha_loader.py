@@ -18,3 +18,23 @@ def is_allowed_memalpha_source(data_source: str | None) -> bool:
     src = str(data_source).strip().lower()
     return not src.startswith(_EXCLUDED_SOURCE_PREFIXES)
 
+
+def _map_memalpha_row(row: dict[str, Any], idx: int) -> dict[str, Any] | None:
+    """Convert a YuWangX/Memalpha-full row into MemLite SFT format."""
+    if not is_allowed_memalpha_source(row.get("data_source")):
+        return None
+
+    turn_text = str(
+        row.get("turn_text")
+        or row.get("text")
+        or row.get("prompt")
+        or row.get("context")
+        or ""
+    ).strip()
+    if not turn_text:
+        return None
+
+    ts = str(row.get("timestamp") or row.get("date") or "2025-01-01")[:10]
+    summary = str(row.get("episodic_summary") or row.get("memory") or row.get("summary") or "").strip()
+    entity = str(row.get("entity") or "user")
+    relation = str(row.get("relation") or "episodic_note")
