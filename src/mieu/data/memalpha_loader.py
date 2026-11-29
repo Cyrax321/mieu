@@ -38,3 +38,23 @@ def _map_memalpha_row(row: dict[str, Any], idx: int) -> dict[str, Any] | None:
     summary = str(row.get("episodic_summary") or row.get("memory") or row.get("summary") or "").strip()
     entity = str(row.get("entity") or "user")
     relation = str(row.get("relation") or "episodic_note")
+    value = str(row.get("value") or summary or turn_text[:160])
+
+    op = MemoryOperation(
+        op="ADD",
+        entity=entity,
+        relation=relation,
+        value=value,
+        t_valid=ts,
+        episodic_summary=summary or None,
+    )
+    batch = MemoryOperationBatch(operations=[op])
+    return {
+        "conv_id": f"memalpha_{row.get('conv_id', idx)}",
+        "turn_idx": int(row.get("turn_idx", 0)),
+        "timestamp": ts,
+        "turn_text": turn_text[:1024],
+        "prev_turns": [],
+        "candidates": [],
+        "target_json": batch.to_json(),
+        "is_write": 1,
