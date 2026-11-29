@@ -1,0 +1,20 @@
+# MIEU-M1-Mini Model Architecture Configuration
+model:
+  model_family: "MIEU"
+  model_variant: "MIEU-M1-Mini"
+  gate_variant: "MIEU-M1-Nano"
+  version: "1.0.0"
+  total_params_approx: 749000000
+
+memgate:
+  backbone: "Alibaba-NLP/gte-modernbert-base"
+  params_approx: 149000000
+  max_seq_length: 1024
+  hidden_size: 768
+  embedding_dim: 256
+  pooling_mode: "cls"
+  use_embedding_proj: true
+  use_conflict_reranker: true
+  use_state_conditioned_gate: true
+  use_embedding_anchor: true
+  anchor_weight: 0.25
