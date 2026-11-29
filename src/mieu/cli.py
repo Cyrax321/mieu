@@ -38,3 +38,23 @@ def main() -> None:
                 value=args.value,
                 t_valid=args.t_valid,
             )
+        )
+        print(json.dumps({"atom_id": aid, "status": "added"}))
+    elif args.command == "query":
+        atoms = store.retrieve(args.text, top_k=args.top_k, active_only=args.active_only)
+        print(json.dumps([a.to_dict() for a in atoms], indent=2))
+    elif args.command == "stats":
+        active = store.list_atoms(active_only=True)
+        total = store.list_atoms(active_only=False)
+        print(
+            json.dumps(
+                {
+                    "active_atoms": len(active),
+                    "total_atoms": len(total),
+                    "compact_chars": store.total_compact_chars(),
+                },
+                indent=2,
+            )
+        )
+    store.close()
+
