@@ -163,3 +163,36 @@ def validate_temporal_consistency(
     turn_timestamp: str,
 ) -> list[str]:
     """Programmatically verify bi-temporal AUDN state transitions."""
+    errors: list[str] = []
+    active_triples = {
+        (a.entity.lower(), a.relation.lower(), a.value.lower())
+        for a in existing_atoms.values()
+        if a.t_invalid is None
+    }
+
+    for op in batch.operations:
+        if op.op == "NOOP":
+            continue
+
+        if op.op in ("UPDATE", "DELETE"):
+            if op.target_id not in existing_atoms:
+                errors.append(f"{op.op} references unknown target_id '{op.target_id}'")
+                continue
+            target = existing_atoms[op.target_id]
+            if target.t_invalid is not None:
+                errors.append(
+                    f"{op.op} targets already-invalidated atom '{op.target_id}' "
+                    f"(t_invalid={target.t_invalid})"
+                )
+            if op.op == "UPDATE" and op.t_valid < target.t_valid:
+                errors.append(
+                    f"UPDATE t_valid '{op.t_valid}' precedes target t_valid '{target.t_valid}'"
+                )
+
+        if op.op == "ADD":
+            triple = (op.entity.lower(), op.relation.lower(), op.value.lower())
+            if triple in active_triples:
+                errors.append(f"ADD duplicates active triple {triple}")
+            active_triples.add(triple)
+            if op.t_valid > turn_timestamp:
+                errors.append(
