@@ -40,3 +40,45 @@ def pool_hidden(
     """Pool token representations using CLS (default for gte-modernbert) or mean pooling."""
     if pooling_mode == "cls":
         return last_hidden_state[:, 0]
+    mask = attention_mask.unsqueeze(-1).type_as(last_hidden_state)
+    summed = (last_hidden_state * mask).sum(dim=1)
+    counts = mask.sum(dim=1).clamp(min=1e-9)
+    return summed / counts
+
+
+class MemGateModel(nn.Module):
+    """Multi-task gte-modernbert-base encoder with Stage-1a salience + Stage-1b state gate."""
+
+    def __init__(self, config: MemGateConfig, encoder: nn.Module | None = None) -> None:
+        super().__init__()
+        self.config = config
+        if encoder is not None:
+            self.encoder = encoder
+        else:
+            from transformers import AutoModel
+
+            self.encoder = AutoModel.from_pretrained(
+                config.backbone,
+                attn_implementation=config.attn_implementation,
+                reference_compile=config.reference_compile,
+            )
+
+        self.dropout = nn.Dropout(config.projection_dropout)
+        self.salience_head = nn.Linear(config.hidden_size, 1)
+        self.conflict_head = nn.Linear(config.hidden_size, 1)
+        self.state_gate_head = nn.Sequential(
+            nn.Linear(4, 16),
+            nn.GELU(),
+            nn.Linear(16, 1),
+        )
+        self.embedding_proj = (
+            nn.Linear(config.hidden_size, config.embedding_dim)
+            if config.use_embedding_proj
+            else nn.Identity()
+        )
+
+    @property
+    def admission_head(self) -> nn.Linear:
+        """Backward-compatible alias for salience_head."""
+        return self.salience_head
+
