@@ -308,3 +308,65 @@ class SQLiteMemoryStore:
             score = 0.0
             if aid in bm25_ranks:
                 score += self.bm25_weight / (self.rrf_k + bm25_ranks[aid])
+            if aid in dense_ranks:
+                score += self.dense_weight / (self.rrf_k + dense_ranks[aid])
+            norm_score = min(1.0, score / max(1e-9, max_possible))
+            rrf_scores.append((norm_score, aid))
+        rrf_scores.sort(key=lambda x: x[0], reverse=True)
+
+        top_pairs = rrf_scores[:top_k]
+        top_ids = [aid for _, aid in top_pairs]
+        placeholders = ",".join("?" for _ in top_ids)
+        rows_by_id = {
+            r["atom_id"]: self._row_to_atom(r)
+            for r in cur.execute(
+                f"SELECT * FROM atoms WHERE atom_id IN ({placeholders})", top_ids
+            ).fetchall()
+        }
+        return [(rows_by_id[aid], sc) for sc, aid in top_pairs if aid in rows_by_id]
+
+    def retrieve(
+        self,
+        query: str,
+        query_embedding: np.ndarray | None = None,
+        top_k: int = 8,
+        include_superseded: bool = False,
+        active_only: bool | None = None,
+    ) -> list[MemoryAtom]:
+        """Hybrid BM25 (FTS5) + Dense Cosine retrieval fused via RRF (k=60)."""
+        if active_only is not None:
+            include_superseded = not active_only
+        return [
+            atom
+            for atom, _ in self.retrieve_with_scores(
+                query=query,
+                query_embedding=query_embedding,
+                top_k=top_k,
+                include_superseded=include_superseded,
+            )
+        ]
+
+    def query_memory(
+        self,
+        query_text: str,
+        query_embedding: np.ndarray | None = None,
+        top_k: int = 8,
+    ) -> list[str]:
+        """Bi-temporal query-time retrieval formatting active & superseded facts for answerers."""
+        atoms = self.retrieve(
+            query=query_text,
+            query_embedding=query_embedding,
+            top_k=top_k,
+            include_superseded=True,
+        )
+        formatted: list[str] = []
+        for atom in atoms:
+            if atom.t_invalid is None:
+                prefix = f"[ACTIVE since {atom.t_valid}]"
+            else:
+                prefix = f"[SUPERSEDED {atom.t_valid} to {atom.t_invalid}]"
+            line = f"{prefix} {atom.entity} | {atom.relation} | {atom.value}"
+            if atom.episodic_summary:
+                line += f" | {atom.episodic_summary}"
+            formatted.append(line)
+        return formatted
