@@ -18,3 +18,13 @@ outputs/
 drive_backup/
 logs/
 *.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.gguf
+*.sqlite
+*.db
+
+# OS
+.DS_Store
