@@ -32,3 +32,37 @@ SYSTEM_PROMPT = (
     '"entity": "...", "relation": "...", "value": "...", '
     '"t_valid": "YYYY-MM-DD", "t_invalid": null}]. '
     "Use UPDATE (setting target_id) to supersede changed facts while preserving orthogonal attributes. "
+    "Do not emit prose or markdown."
+)
+
+
+def build_memcore_prompt(
+    turn_text: str,
+    timestamp: str,
+    candidates: Sequence[MemoryAtom] | None = None,
+    short_context: str = "",
+    candidate_conflict_probs: Sequence[float] | None = None,
+) -> str:
+    """Construct deterministic prompt for MemCore-600M."""
+    cand_lines: list[str] = []
+    for idx, atom in enumerate(candidates or []):
+        aid = atom.atom_id or "unknown"
+        if candidate_conflict_probs is not None and idx < len(candidate_conflict_probs):
+            cand_lines.append(
+                f"- id={aid} (conflict_prob={candidate_conflict_probs[idx]:.2f}): {atom.to_compact_str()}"
+            )
+        else:
+            cand_lines.append(f"- id={aid}: {atom.to_compact_str()}")
+    cand_block = "\n".join(cand_lines) if cand_lines else "(none)"
+
+    parts = [f"Timestamp: {timestamp}"]
+    if short_context.strip():
+        parts.append(f"Recent Context:\n{short_context.strip()}")
+    parts.append(f"Candidate Memories:\n{cand_block}")
+    parts.append(f"Current Turn:\n{turn_text.strip()}")
+    return "\n\n".join(parts)
+
+
+def format_chat_messages(
+    turn_text: str,
+    timestamp: str,
