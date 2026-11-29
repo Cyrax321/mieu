@@ -60,3 +60,65 @@ class SQLiteMemoryStore:
                 entity TEXT NOT NULL,
                 relation TEXT NOT NULL,
                 value TEXT NOT NULL,
+                t_valid TEXT NOT NULL,
+                t_invalid TEXT,
+                source_turn_id TEXT,
+                episodic_summary TEXT,
+                embedding BLOB
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS atoms_fts USING fts5(
+                atom_id UNINDEXED,
+                entity,
+                relation,
+                value,
+                episodic_summary,
+                tokenize='porter unicode61'
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS atoms_au AFTER UPDATE ON atoms BEGIN
+                DELETE FROM atoms_fts WHERE atom_id = old.atom_id;
+                INSERT INTO atoms_fts (atom_id, entity, relation, value, episodic_summary)
+                VALUES (
+                    new.atom_id,
+                    new.entity,
+                    REPLACE(new.relation, '_', ' ') || ' ' || new.relation,
+                    new.value,
+                    COALESCE(new.episodic_summary, '')
+                );
+            END;
+            """
+        )
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def _serialize_emb(self, emb: np.ndarray | None) -> bytes | None:
+        if emb is None:
+            return None
+        arr = np.asarray(emb, dtype=np.float32).reshape(-1)
+        norm = np.linalg.norm(arr)
+        if norm > 0:
+            arr = arr / norm
+        return arr.tobytes()
+
+    def _deserialize_emb(self, blob: bytes | None) -> np.ndarray | None:
+        if blob is None:
+            return None
+        return np.frombuffer(blob, dtype=np.float32)
+
+    def add_atom(self, atom: MemoryAtom, embedding: np.ndarray | None = None) -> str:
+        """Insert a new MemoryAtom into SQLite and FTS5 index (including episodic_summary)."""
+        atom_id = atom.atom_id or f"m_{uuid.uuid4().hex[:10]}"
+        atom.atom_id = atom_id
+        cur = self.conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO atoms (
