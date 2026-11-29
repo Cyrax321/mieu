@@ -58,3 +58,23 @@ def _map_memalpha_row(row: dict[str, Any], idx: int) -> dict[str, Any] | None:
         "candidates": [],
         "target_json": batch.to_json(),
         "is_write": 1,
+        "salience_label": 1,
+        "state_change_label": 1,
+        "skip_type": None,
+        "has_conflict": 0,
+        "source": "memalpha",
+    }
+
+
+def load_memalpha_sft(
+    max_samples: int = 3000,
+    parquet_path: str | Path | None = None,
+    firewall: ContaminationFirewall | None = None,
+    rows_override: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Load YuWangX/Memalpha-full train split, filter icl_/lme_, and apply 13-gram firewall."""
+    if rows_override is not None:
+        ds = rows_override
+    elif parquet_path and Path(parquet_path).exists():
+        from datasets import load_dataset
+
