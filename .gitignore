@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Environments
+.venv/
+venv/
+.env
+
+# Checkpoints, Artifacts (large binaries)
+checkpoints/
+outputs/
+drive_backup/
+logs/
+*.safetensors
