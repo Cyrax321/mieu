@@ -64,3 +64,36 @@ class MemoryOperation:
         """Return list of schema validation errors (empty if valid)."""
         errors: list[str] = []
         if self.op not in ALLOWED_OPS:
+            errors.append(f"Invalid op '{self.op}'; must be one of {ALLOWED_OPS}")
+            return errors
+
+        if self.op == "NOOP":
+            return errors
+
+        if self.op in ("UPDATE", "DELETE") and not self.target_id:
+            errors.append(f"op '{self.op}' requires non-empty target_id")
+
+        if self.op in ("ADD", "UPDATE"):
+            for field_name in ("entity", "relation", "value", "t_valid"):
+                val = getattr(self, field_name)
+                if not isinstance(val, str) or not val.strip():
+                    errors.append(f"op '{self.op}' requires non-empty '{field_name}'")
+
+        if self.t_valid and not _ISO_DATE_RE.match(self.t_valid):
+            errors.append(f"Invalid t_valid ISO timestamp: '{self.t_valid}'")
+        if self.t_invalid and not _ISO_DATE_RE.match(self.t_invalid):
+            errors.append(f"Invalid t_invalid ISO timestamp: '{self.t_invalid}'")
+
+        return errors
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in asdict(self).items() if v is not None or k == "target_id"}
+
+
+@dataclass
+class MemoryOperationBatch:
+    """Batch of operations emitted for a single conversational turn."""
+
+    operations: list[MemoryOperation] = field(default_factory=list)
+    raw_text: str = ""
+
