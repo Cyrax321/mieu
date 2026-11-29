@@ -168,3 +168,37 @@ class MemCoreEngine:
                 **inputs,
                 max_new_tokens=self.config.max_new_tokens,
                 do_sample=self.config.temperature > 0.0,
+                temperature=self.config.temperature if self.config.temperature > 0.0 else None,
+                pad_token_id=self.tokenizer.pad_token_id,
+            )
+            new_tokens = gen_ids[0, inputs["input_ids"].shape[1] :]
+            raw_text = self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+            return parse_memory_operations(raw_text)
+
+    def consolidate_batch(
+        self,
+        items: Sequence[tuple[str, str, Sequence[MemoryAtom] | None, str]],
+    ) -> list[MemoryOperationBatch]:
+        """Batch consolidation for multiple turns."""
+        import torch
+
+        if not items:
+            return []
+        with torch.inference_mode():
+            prompts = [self._render_prompt(t, ts, c, ctx) for (t, ts, c, ctx) in items]
+            self.tokenizer.padding_side = "left"
+            inputs = self.tokenizer(
+                prompts,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=self.config.max_seq_length,
+            ).to(self.device)
+
+            gen_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=self.config.max_new_tokens,
+                do_sample=False,
+                pad_token_id=self.tokenizer.pad_token_id,
+            )
+            prompt_len = inputs["input_ids"].shape[1]
