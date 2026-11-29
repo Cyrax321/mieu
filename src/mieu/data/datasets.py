@@ -97,3 +97,36 @@ def make_memgate_collator(tokenizer: Any, max_length: int = 1024):
         )
         return {
             "indices": torch.tensor([b["idx"] for b in batch], dtype=torch.long),
+            "input_ids": enc_t["input_ids"],
+            "attention_mask": enc_t["attention_mask"],
+            "conflict_input_ids": enc_p["input_ids"],
+            "conflict_attention_mask": enc_p["attention_mask"],
+            "is_write": torch.tensor([b["is_write"] for b in batch], dtype=torch.float32),
+            "salience_label": torch.tensor([b["salience_label"] for b in batch], dtype=torch.float32),
+            "state_change_label": torch.tensor([b["state_change_label"] for b in batch], dtype=torch.float32),
+            "state_features": torch.tensor([b["state_features"] for b in batch], dtype=torch.float32),
+            "has_conflict": torch.tensor([b["has_conflict"] for b in batch], dtype=torch.float32),
+        }
+
+    return collate
+
+
+class MemCoreSFTDataset:
+    """Output-masked SFT dataset for MemCore-600M (loss only on target JSON tokens)."""
+
+    def __init__(
+        self,
+        records: list[dict[str, Any]],
+        tokenizer: Any,
+        max_length: int = 2048,
+    ) -> None:
+        self.records = records
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        import torch
+
