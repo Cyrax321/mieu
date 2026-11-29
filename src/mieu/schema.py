@@ -31,3 +31,36 @@ class MemoryAtom:
     value: str
     t_valid: str
     t_invalid: str | None = None
+    atom_id: str | None = None
+    source_turn_id: str | None = None
+    episodic_summary: str | None = None
+
+    def to_compact_str(self) -> str:
+        """Render atom as token-minimal canonical E-R-V-T string."""
+        t_inv = self.t_invalid if self.t_invalid else "active"
+        base = f"[{self.entity}|{self.relation}|{self.value}|{self.t_valid}..{t_inv}]"
+        if self.episodic_summary:
+            return f"{base} ({self.episodic_summary})"
+        return base
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class MemoryOperation:
+    """Single AUDN state-transition operation produced by MemCore."""
+
+    op: OpType
+    target_id: str | None = None
+    entity: str = ""
+    relation: str = ""
+    value: str = ""
+    t_valid: str = ""
+    t_invalid: str | None = None
+    episodic_summary: str | None = None
+
+    def validate(self) -> list[str]:
+        """Return list of schema validation errors (empty if valid)."""
+        errors: list[str] = []
+        if self.op not in ALLOWED_OPS:
