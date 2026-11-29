@@ -124,3 +124,45 @@ class MemGateModel(nn.Module):
         return out
 
     def save_pretrained(self, save_dir: str | Path) -> None:
+        path = Path(save_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {"config": self.config.__dict__, "state_dict": self.state_dict()},
+            path / "memgate.pt",
+        )
+
+    @classmethod
+    def from_pretrained(
+        cls, load_dir: str | Path, encoder: nn.Module | None = None, map_location: str = "cpu"
+    ) -> MemGateModel:
+        ckpt = torch.load(Path(load_dir) / "memgate.pt", map_location=map_location)
+        cfg = MemGateConfig(**ckpt["config"])
+        model = cls(cfg, encoder=encoder)
+        model.load_state_dict(ckpt["state_dict"])
+        return model
+
+
+class ONNXMemGate:
+    """Zero-PyTorch CPU inference wrapper for Stage 1a, Stage 1.5, and Stage 1b ONNX graphs."""
+
+    def __init__(
+        self,
+        encode_onnx_path: str | Path,
+        conflict_onnx_path: str | Path | None = None,
+        state_gate_onnx_path: str | Path | None = None,
+        providers: list[str] | None = None,
+    ) -> None:
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        prov = providers or ["CPUExecutionProvider"]
+        self.encode_session = ort.InferenceSession(
+            str(encode_onnx_path), sess_options=opts, providers=prov
+        )
+        self.conflict_session = (
+            ort.InferenceSession(str(conflict_onnx_path), sess_options=opts, providers=prov)
+            if conflict_onnx_path is not None
+            else None
+        )
+        self.state_gate_session = (
