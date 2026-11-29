@@ -370,3 +370,7 @@ class SQLiteMemoryStore:
                 line += f" | {atom.episodic_summary}"
             formatted.append(line)
         return formatted
+
+    def total_compact_chars(self) -> int:
+        """Total character count of stored compact E-R-V-T atoms."""
+        return sum(len(a.to_compact_str()) for a in self.list_atoms(active_only=False))
