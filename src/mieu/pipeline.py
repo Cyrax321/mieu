@@ -133,3 +133,48 @@ class MemLitePipeline:
         turn_id: str | None = None,
         short_context: str = "",
     ) -> IngestResult:
+        """Process one turn through Stage 1a (Salience) -> Stage 1b (State Gate) -> Stage 2 (MemCore)."""
+        t0 = time.perf_counter()
+        self.total_turns += 1
+        self.raw_chars_ingested += len(turn_text)
+
+        prev_list = list(self._recent_turns)
+        gate_input = format_gate_input(turn_text, timestamp, prev_turns=prev_list)
+        salience_prob, turn_emb = self.gate.score_turn(gate_input)
+        t_gate = (time.perf_counter() - t0) * 1000.0
+        self._recent_turns.append(turn_text.strip())
+
+        if salience_prob < self.salience_threshold:
+            self.skipped_turns += 1
+            self.skipped_low_salience += 1
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            return IngestResult(
+                skipped_by_gate=True,
+                write_prob=salience_prob,
+                created_atom_ids=[],
+                operations=[MemoryOperation(op="NOOP")],
+                gate_ms=t_gate,
+                rerank_ms=0.0,
+                core_ms=0.0,
+                total_ms=total_ms,
+                skip_reason="low_salience",
+                salience_prob=salience_prob,
+                state_change_prob=None,
+            )
+
+        t_rerank_start = time.perf_counter()
+        retrieve_k = (
+            self.rrf_retrieve_k
+            if (self.use_conflict_reranker or self.use_state_conditioned_gate)
+            else self.top_k_candidates
+        )
+        scored_cands = self.store.retrieve_with_scores(
+            query=turn_text,
+            query_embedding=turn_emb,
+            top_k=retrieve_k,
+            include_superseded=False,
+        )
+
+        reranked: list[tuple[float, MemoryAtom, float, float]] = []
+        if scored_cands:
+            for atom, rrf_norm in scored_cands:
