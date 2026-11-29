@@ -100,3 +100,37 @@ class MemCoreEngine:
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.config = config or MemCoreConfig()
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        dtype = torch_dtype or (torch.float16 if self.device == "cuda" else torch.float32)
+
+        self.tokenizer = AutoTokenizer.from_pretrained(str(model_or_path))
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+
+        self.model = AutoModelForCausalLM.from_pretrained(
+            str(model_or_path),
+            torch_dtype=dtype,
+        ).to(self.device)
+        self.model.eval()
+
+    def _render_prompt(
+        self,
+        turn_text: str,
+        timestamp: str,
+        candidates: Sequence[MemoryAtom] | None = None,
+        short_context: str = "",
+        candidate_conflict_probs: Sequence[float] | None = None,
+    ) -> str:
+        messages = format_chat_messages(
+            turn_text,
+            timestamp,
+            candidates,
+            short_context,
+            candidate_conflict_probs=candidate_conflict_probs,
+        )
+        try:
+            return self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=self.config.enable_thinking,
