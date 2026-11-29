@@ -130,3 +130,36 @@ def parse_memory_operations(raw_text: str) -> MemoryOperationBatch:
     if not isinstance(parsed, list):
         raise ValueError(f"Expected JSON list or object, got {type(parsed).__name__}")
 
+    ops: list[MemoryOperation] = []
+    all_errors: list[str] = []
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            all_errors.append(f"Item {idx} is not a JSON object")
+            continue
+        op = MemoryOperation(
+            op=str(item.get("op", "")).upper(),  # type: ignore[arg-type]
+            target_id=item.get("target_id"),
+            entity=str(item.get("entity", "")),
+            relation=str(item.get("relation", "")),
+            value=str(item.get("value", "")),
+            t_valid=str(item.get("t_valid", "")),
+            t_invalid=item.get("t_invalid"),
+            episodic_summary=item.get("episodic_summary"),
+        )
+        errs = op.validate()
+        if errs:
+            all_errors.extend([f"Item {idx}: {e}" for e in errs])
+        ops.append(op)
+
+    if all_errors:
+        raise ValueError("Schema validation failed: " + "; ".join(all_errors))
+
+    return MemoryOperationBatch(operations=ops, raw_text=raw_text)
+
+
+def validate_temporal_consistency(
+    existing_atoms: dict[str, MemoryAtom],
+    batch: MemoryOperationBatch,
+    turn_timestamp: str,
+) -> list[str]:
+    """Programmatically verify bi-temporal AUDN state transitions."""
