@@ -66,3 +66,37 @@ def build_memcore_prompt(
 def format_chat_messages(
     turn_text: str,
     timestamp: str,
+    candidates: Sequence[MemoryAtom] | None = None,
+    short_context: str = "",
+    target_json: str | None = None,
+    candidate_conflict_probs: Sequence[float] | None = None,
+) -> list[dict[str, str]]:
+    """Format messages list compatible with Qwen3 chat template (enable_thinking=False)."""
+    msgs = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": build_memcore_prompt(
+                turn_text, timestamp, candidates, short_context, candidate_conflict_probs
+            ),
+        },
+    ]
+    if target_json is not None:
+        msgs.append({"role": "assistant", "content": target_json})
+    return msgs
+
+
+class MemCoreEngine:
+    """PyTorch/Transformers inference engine for MemCore-600M."""
+
+    def __init__(
+        self,
+        model_or_path: str | Path,
+        config: MemCoreConfig | None = None,
+        device: str | None = None,
+        torch_dtype: torch.dtype | None = None,
+    ) -> None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.config = config or MemCoreConfig()
