@@ -38,3 +38,16 @@ memcore_sft:
   output_dir: "checkpoints/memcore-600m-sft"
 
 memcore_dpo:
+  use_lora: false
+  beta: 0.1
+  sft_reg_lambda: 0.05
+  epochs: 2
+  micro_batch_size: 4
+  gradient_accumulation_steps: 8
+  learning_rate: 5.0e-6
+  warmup_ratio: 0.10
+  max_grad_norm: 1.0
+  max_seq_length: 4096
+  eval_steps: 200
+  save_steps: 200
+  output_dir: "checkpoints/memcore-600m-dpo"
