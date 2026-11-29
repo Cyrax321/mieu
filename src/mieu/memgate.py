@@ -82,3 +82,45 @@ class MemGateModel(nn.Module):
         """Backward-compatible alias for salience_head."""
         return self.salience_head
 
+    def encode_pooled(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+    ) -> torch.Tensor:
+        outputs = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
+        hidden = outputs.last_hidden_state if hasattr(outputs, "last_hidden_state") else outputs[0]
+        return pool_hidden(hidden, attention_mask, self.config.pooling_mode)
+
+    def forward_state_gate(self, state_features: torch.Tensor) -> torch.Tensor:
+        """Stage 1b: map [salience_logit, max_dense_sim, max_conflict_prob, sim_gap] -> write_logit."""
+        return self.state_gate_head(state_features).squeeze(-1)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        conflict_input_ids: torch.Tensor | None = None,
+        conflict_attention_mask: torch.Tensor | None = None,
+        state_features: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        cls_hidden = self.encode_pooled(input_ids, attention_mask)
+        dropped = self.dropout(cls_hidden)
+        salience_logit = self.salience_head(dropped).squeeze(-1)
+        embedding = F.normalize(self.embedding_proj(dropped), p=2, dim=-1)
+
+        out: dict[str, torch.Tensor] = {
+            "salience_logit": salience_logit,
+            "admission_logit": salience_logit,
+            "embedding": embedding,
+            "cls_hidden": cls_hidden,
+        }
+
+        if conflict_input_ids is not None and conflict_attention_mask is not None:
+            c_pooled = self.dropout(self.encode_pooled(conflict_input_ids, conflict_attention_mask))
+            out["conflict_logit"] = self.conflict_head(c_pooled).squeeze(-1)
+
+        if state_features is not None:
+            z = torch.cat([salience_logit.unsqueeze(-1), state_features], dim=-1)
+            out["write_logit"] = self.forward_state_gate(z)
+
+        return out
+
+    def save_pretrained(self, save_dir: str | Path) -> None:
