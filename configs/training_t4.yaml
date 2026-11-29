@@ -18,3 +18,23 @@ memgate_sft:
   loss_weights:
     admission_focal: 1.0
     conflict_bce: 0.5
+    retrieval_infonce: 0.5
+  eval_steps: 250
+  save_steps: 250
+  output_dir: "checkpoints/memgate-149m"
+
+memcore_sft:
+  use_lora: true
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+  epochs: 2
+  micro_batch_size: 2
+  gradient_accumulation_steps: 16
+  learning_rate: 1.5e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  max_grad_norm: 1.0
+  max_seq_length: 2048
+  eval_steps: 250
