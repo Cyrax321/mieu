@@ -50,3 +50,29 @@ def export_mieu_m1_nano_variants(
     model.float().save_pretrained(fp32_dir)
     model.half().save_pretrained(fp16_dir)
     model.float()
+
+    onnx_stats = export_memgate_to_onnx(model, onnx_dir, quantize_int8=True)
+    return {
+        "variant": "MIEU-M1-Nano",
+        "fp32_dir": str(fp32_dir),
+        "fp16_dir": str(fp16_dir),
+        "onnx_dir": str(onnx_dir),
+        "onnx_stats": onnx_stats,
+    }
+
+
+def export_mieu_m1_mini_variants(
+    checkpoint_dir: str | Path,
+    output_root: str | Path,
+    llama_cpp_dir: str | Path = "./llama.cpp",
+) -> dict[str, Any]:
+    """Export MIEU-M1-Mini native HF root + FP32, FP16, and GGUF (Q4_K_M, Q8_0)."""
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    ckpt = Path(checkpoint_dir)
+    out_root = Path(output_root)
+    fp32_dir = out_root / "fp32"
+    fp16_dir = out_root / "fp16"
+    gguf_dir = out_root / "gguf"
+    fp32_dir.mkdir(parents=True, exist_ok=True)
