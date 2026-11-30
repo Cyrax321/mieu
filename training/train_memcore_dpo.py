@@ -112,3 +112,41 @@ def encode_pair(tokenizer, rec: dict, target_key: str, max_len: int) -> tuple[to
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Train MemCore-600M Contrastive DPO")
+    parser.add_argument("--config", type=str, default="configs/training_t4.yaml")
+    parser.add_argument("--sft-checkpoint", type=str, default="checkpoints/memcore-600m-sft/best")
+    parser.add_argument("--dpo-file", type=str, default="data/processed/train_dpo.jsonl")
+    parser.add_argument("--require-gpu", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=0)
+    args = parser.parse_args()
+
+    if args.require_gpu and not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU required (--require-gpu set) but torch.cuda.is_available() is False.")
+
+    t_cfg = yaml.safe_load(Path(args.config).read_text())
+    dpo_cfg = t_cfg["memcore_dpo"]
+    hw_cfg = t_cfg["hardware"]
+
+    set_seed(hw_cfg["seed"])
+    device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    use_fp16 = device == "cuda" and hw_cfg["precision"] == "fp16"
+    dtype = torch.float16 if use_fp16 else torch.float32
+
+    tokenizer = AutoTokenizer.from_pretrained(args.sft_checkpoint)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    model, ref_model = load_dpo_model_and_ref(args.sft_checkpoint, dpo_cfg, dtype, device)
+
+    records = load_jsonl(args.dpo_file)
+    optimizer = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad], lr=dpo_cfg["learning_rate"]
+    )
+    grad_accum = dpo_cfg["gradient_accumulation_steps"]
+    total_steps = max(1, (len(records) // grad_accum) * dpo_cfg["epochs"])
+    if args.max_steps > 0:
+        total_steps = min(total_steps, args.max_steps)
+    scheduler = get_cosine_schedule_with_warmup(
+        optimizer, int(total_steps * dpo_cfg["warmup_ratio"]), total_steps
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
