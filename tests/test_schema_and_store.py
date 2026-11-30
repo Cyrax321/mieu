@@ -196,3 +196,7 @@ def test_retrieval_ranking_metrics():
     gold = {"d1", "d4"}
     assert recall_at_k(ret, gold, 1) == 0.0
     assert recall_at_k(ret, gold, 2) == 1.0
+    assert precision_at_k(ret, gold, 2) == 0.5
+    assert reciprocal_rank(ret, gold) == 0.5
+    assert abs(average_precision(ret, gold) - 0.5) < 1e-6
+    assert 0.0 < ndcg_at_k(ret, gold, 4) < 1.0
