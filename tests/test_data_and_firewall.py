@@ -153,3 +153,49 @@ def test_drive_sync_and_hf_publish_dry_run(tmp_path, monkeypatch):
 
     res = publish_mieu_to_hf("test_org", release_dir=tmp_path)
     assert res["status"] == "skipped_no_token"
+
+
+def test_isolated_hf_staging_and_standalone_eval(tmp_path):
+    from deployment.publish_hf import stage_isolated_hf_bundle
+    from evaluation.evaluate import evaluate_mini_splits, evaluate_nano_splits
+
+    rel = tmp_path / "release"
+    (rel / "MIEU-M1-Nano" / "onnx-int8").mkdir(parents=True)
+    (rel / "MIEU-M1-Nano" / "onnx-int8" / "mieu_m1_nano_encode_int8.onnx").write_text("nano")
+    (rel / "MIEU-M1-Mini" / "gguf").mkdir(parents=True)
+    (rel / "MIEU-M1-Mini" / "gguf" / "MIEU-M1-Mini-Q4_K_M.gguf").write_text("mini")
+
+    eval_dir = tmp_path / "eval"
+    eval_dir.mkdir()
+    (eval_dir / "nano_metrics.json").write_text('{"model":"MIEU-M1-Nano"}')
+    (eval_dir / "mini_metrics.json").write_text('{"model":"MIEU-M1-Mini"}')
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "train_nano.log").write_text("nano log")
+    (logs_dir / "train_mini_sft.log").write_text("mini log")
+
+    nano_stage = stage_isolated_hf_bundle("MIEU-M1-Nano", rel, eval_dir=eval_dir, logs_dir=logs_dir)
+    mini_stage = stage_isolated_hf_bundle("MIEU-M1-Mini", rel, eval_dir=eval_dir, logs_dir=logs_dir)
+
+    assert (nano_stage / "logs" / "train_nano.log").exists()
+    assert not (nano_stage / "logs" / "train_mini_sft.log").exists()
+    assert not (nano_stage / "gguf").exists()
+    assert (nano_stage / "evaluation" / "nano_metrics.json").exists()
+    assert not (nano_stage / "evaluation" / "mini_metrics.json").exists()
+
+    assert (mini_stage / "logs" / "train_mini_sft.log").exists()
+    assert not (mini_stage / "logs" / "train_nano.log").exists()
+    assert not (mini_stage / "onnx-int8").exists()
+    assert (mini_stage / "evaluation" / "mini_metrics.json").exists()
+    assert not (mini_stage / "evaluation" / "nano_metrics.json").exists()
+
+    # Standalone eval smoke on val_sft.jsonl if present
+    sft_recs, _, _ = generate_memsynth_dataset(num_conversations=4, seed=42)
+    val_p = tmp_path / "val.jsonl"
+    import json
+    val_p.write_text("\n".join(json.dumps(r) for r in sft_recs), encoding="utf-8")
+    nano_m = evaluate_nano_splits(rel, val_p, val_p, val_p, ["train", "val", "test"])
+    mini_m = evaluate_mini_splits(rel, val_p, val_p, val_p, ["train", "val", "test"])
+    assert nano_m["val_accuracy"] == 1.0
+    assert mini_m["json_validity_rate"] == 1.0
