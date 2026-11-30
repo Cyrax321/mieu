@@ -412,3 +412,7 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+
+
+if __name__ == "__main__":
+    main()
