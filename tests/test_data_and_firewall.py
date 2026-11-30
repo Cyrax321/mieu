@@ -123,3 +123,28 @@ def test_real_dialogue_loaders_and_memalpha_filter():
     assert is_allowed_memalpha_source("perltqa") is True
     assert is_allowed_memalpha_source("icl_trec") is False
     assert is_allowed_memalpha_source("lme_longmemeval") is False
+
+    ma_rows = [
+        {"data_source": "icl_sst2", "turn_text": "great movie", "summary": "pos"},
+        {"data_source": "lme_s", "turn_text": "leaked eval", "summary": "leak"},
+        {"data_source": "perltqa", "turn_text": "Alice lives in Paris.", "summary": "Alice lives in Paris."},
+    ]
+    ma_recs, rem = load_memalpha_sft(max_samples=10, firewall=fw, rows_override=ma_rows)
+    assert len(ma_recs) == 1
+    assert rem == 0
+    assert ma_recs[0]["source"] == "memalpha"
+
+
+def test_drive_sync_and_hf_publish_dry_run(tmp_path, monkeypatch):
+    from deployment.publish_hf import build_hf_model_card, publish_mieu_to_hf
+    from training.drive_sync import DriveSyncManager
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    sync = DriveSyncManager(run_id="test_run", local_fallback_root=tmp_path)
+    src_file = tmp_path / "sample.txt"
+    src_file.write_text("hello mieu", encoding="utf-8")
+    copied = sync.sync_path(src_file, "logs/sample.txt")
+    assert copied.exists()
+    assert copied.read_text(encoding="utf-8") == "hello mieu"
+
+    card = build_hf_model_card("MIEU-M1-Nano", "Alibaba-NLP/gte-modernbert-base", "149M")
