@@ -148,3 +148,8 @@ def test_drive_sync_and_hf_publish_dry_run(tmp_path, monkeypatch):
     assert copied.read_text(encoding="utf-8") == "hello mieu"
 
     card = build_hf_model_card("MIEU-M1-Nano", "Alibaba-NLP/gte-modernbert-base", "149M")
+    assert "MIEU-M1-Nano" in card
+    assert "apache-2.0" in card
+
+    res = publish_mieu_to_hf("test_org", release_dir=tmp_path)
+    assert res["status"] == "skipped_no_token"
