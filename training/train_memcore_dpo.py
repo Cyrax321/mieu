@@ -188,3 +188,41 @@ def main() -> None:
                     c_nll,
                     beta=dpo_cfg["beta"],
                     sft_reg_lambda=dpo_cfg["sft_reg_lambda"],
+                )
+                loss = losses["total_loss"] / grad_accum
+
+            scaler.scale(loss).backward()
+            if (step + 1) % grad_accum == 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), dpo_cfg["max_grad_norm"])
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad()
+                scheduler.step()
+                global_step += 1
+
+                if global_step % 20 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                    vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
+                    row = {
+                        "epoch": epoch,
+                        "step": global_step,
+                        "dpo_loss": round(float(losses["dpo_loss"].item()), 4),
+                        "reward_acc": round(float(losses["reward_accuracy"].item()), 3),
+                        "vram_mb": round(vram_mb, 1),
+                        "elapsed_s": round(time.perf_counter() - t_start, 1),
+                    }
+                    history.append(row)
+                    print(f"[MemCore-DPO] {row}")
+                if args.max_steps > 0 and global_step >= args.max_steps:
+                    break
+        if args.max_steps > 0 and global_step >= args.max_steps:
+            break
+
+    model.save_pretrained(out_dir / "final")
+    tokenizer.save_pretrained(out_dir / "final")
+    if history:
+        with (out_dir / "training_history.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
+            writer.writeheader()
+            writer.writerows(history)
+    (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
