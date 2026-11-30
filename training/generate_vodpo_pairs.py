@@ -138,3 +138,31 @@ def main() -> None:
     for rec in records:
         cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
         prompt = engine._render_prompt(rec["turn_text"], rec["timestamp"], cands)
+        inputs = engine.tokenizer(
+            prompt, return_tensors="pt", truncation=True, max_length=engine.config.max_seq_length
+        ).to(engine.device)
+        with torch.inference_mode():
+            gen_ids = engine.model.generate(
+                **inputs,
+                max_new_tokens=320,
+                do_sample=True,
+                temperature=0.7,
+                top_p=0.9,
+                num_return_sequences=args.num_rollouts,
+                pad_token_id=engine.tokenizer.pad_token_id,
+            )
+        p_len = inputs["input_ids"].shape[1]
+        raws = [
+            engine.tokenizer.decode(row[p_len:], skip_special_tokens=True).strip()
+            for row in gen_ids
+        ]
+        pair = build_vodpo_pair(rec, raws)
+        if pair is not None:
+            pairs.append(pair)
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as f:
+        for p in pairs:
+            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    print(f"[generate_vodpo_pairs] Emitted {len(pairs)} VO-DPO pairs -> {out}")
