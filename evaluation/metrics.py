@@ -58,3 +58,23 @@ def precision_at_k(retrieved_ids: Sequence[str], gold_ids: set[str], k: int) -> 
 def reciprocal_rank(retrieved_ids: Sequence[str], gold_ids: set[str]) -> float:
     for rank, rid in enumerate(retrieved_ids, start=1):
         if rid in gold_ids:
+            return 1.0 / rank
+    return 0.0
+
+
+def average_precision(retrieved_ids: Sequence[str], gold_ids: set[str]) -> float:
+    if not gold_ids:
+        return 0.0
+    hits = 0
+    sum_prec = 0.0
+    for rank, rid in enumerate(retrieved_ids, start=1):
+        if rid in gold_ids:
+            hits += 1
+            sum_prec += hits / rank
+    return sum_prec / len(gold_ids)
+
+
+def ndcg_at_k(retrieved_ids: Sequence[str], gold_ids: set[str], k: int) -> float:
+    if not gold_ids or k <= 0:
+        return 0.0
+    dcg = sum(
