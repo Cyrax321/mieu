@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from typing import Any
 
 from mieu.data.contamination import ContaminationFirewall
@@ -19,12 +20,152 @@ def _token_overlap_ratio(a: str, b: str) -> float:
     return len(ta & tb) / min(len(ta), len(tb))
 
 
+def _group_msc_rows_by_dialog(rows: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    """Group flat nayohan/multi_session_chat rows by dialoug_id into multi-session conversations."""
+    grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        did = row.get("dialoug_id", row.get("dialogue_id", 0))
+        grouped[did].append(row)
+    # Sort each group by session_id
+    for did in grouped:
+        grouped[did].sort(key=lambda r: r.get("session_id", 0))
+    return grouped
+
+
 def map_msc_rows(rows: list[dict[str, Any]], max_records: int = 8000) -> list[dict[str, Any]]:
-    """Map nayohan/multi_session_chat train rows into MemLite SFT/Gate records."""
+    """Map nayohan/multi_session_chat train rows into MemLite SFT/Gate records.
+
+    Handles BOTH formats:
+    - Flat schema: each row has 'dialogue', 'persona1', 'persona2', 'session_id', 'dialoug_id'
+    - Nested schema: each row has 'sessions' list of dicts (legacy/mock format)
+    """
+    records: list[dict[str, Any]] = []
+
+    # Detect schema: flat (nayohan HF) vs nested (mock/legacy)
+    if rows and "sessions" in rows[0]:
+        # Legacy nested format
+        return _map_msc_nested(rows, max_records)
+
+    # Flat format: group by dialoug_id, then iterate sessions
+    grouped = _group_msc_rows_by_dialog(rows)
+
+    for conv_idx, (did, sessions) in enumerate(grouped.items()):
+        conv_id = f"msc_{conv_idx:05d}"
+        stored_facts: list[str] = []
+        existing_atoms: list[dict[str, Any]] = []
+        history: list[str] = []
+
+        for s_idx, sess in enumerate(sessions):
+            ts = f"2024-{(s_idx % 12) + 1:02d}-01"
+            utterances = sess.get("dialogue") or []
+            if not isinstance(utterances, list):
+                continue
+            # Collect persona facts from both speakers
+            personas: list[str] = []
+            for pkey in ("persona1", "persona2"):
+                plist = sess.get(pkey) or []
+                if isinstance(plist, list):
+                    personas.extend([str(p).strip() for p in plist if str(p).strip()])
+
+            new_facts = [p for p in personas if p not in stored_facts]
+
+            for t_idx, raw_utt in enumerate(utterances):
+                text = str(raw_utt).strip()
+                if not text:
+                    continue
+
+                matched_new = next((f for f in new_facts if _token_overlap_ratio(text, f) >= 0.35), None)
+                matched_old = next((f for f in stored_facts if _token_overlap_ratio(text, f) >= 0.45), None)
+
+                if matched_new:
+                    op = MemoryOperation(
+                        op="ADD",
+                        entity="user",
+                        relation="persona_fact",
+                        value=matched_new,
+                        t_valid=ts,
+                        episodic_summary=matched_new,
+                    )
+                    batch = MemoryOperationBatch(operations=[op])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 1,
+                            "salience_label": 1,
+                            "state_change_label": 1,
+                            "skip_type": None,
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                    stored_facts.append(matched_new)
+                    new_facts.remove(matched_new)
+                    existing_atoms.append(
+                        MemoryAtom(
+                            atom_id=f"{conv_id}_s{s_idx}_t{t_idx}",
+                            entity="user",
+                            relation="persona_fact",
+                            value=matched_new,
+                            t_valid=ts,
+                            episodic_summary=matched_new,
+                        ).to_dict()
+                    )
+                elif matched_old:
+                    batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 0,
+                            "salience_label": 1,
+                            "state_change_label": 0,
+                            "skip_type": "redundant_fact",
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                else:
+                    batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 0,
+                            "salience_label": 0,
+                            "state_change_label": 0,
+                            "skip_type": "low_salience",
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                history.append(text[:512])
+                if len(records) >= max_records:
+                    return records
+    return records
+
+
+def _map_msc_nested(rows: list[dict[str, Any]], max_records: int = 8000) -> list[dict[str, Any]]:
+    """Map legacy nested-sessions MSC format (used by mock data)."""
     records: list[dict[str, Any]] = []
     for conv_idx, row in enumerate(rows):
         conv_id = f"msc_{conv_idx:05d}"
-        sessions = row.get("sessions") or row.get("dialog") or []
+        sessions = row.get("sessions") or []
         if not isinstance(sessions, list):
             continue
 
