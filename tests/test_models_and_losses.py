@@ -168,3 +168,37 @@ def test_phase_b_real_feature_extraction_and_state_gate_training():
     cfg = MemGateConfig(backbone="dummy", hidden_size=32, embedding_dim=16, max_seq_length=32)
     model = MemGateModel(cfg, encoder=_DummyEncoder(vocab_size=128, hidden_size=32))
 
+    class _StubTok:
+        def __call__(self, texts, padding=True, truncation=True, max_length=32, return_tensors="pt"):
+            n = len(texts)
+            return {
+                "input_ids": torch.randint(0, 128, (n, 8)),
+                "attention_mask": torch.ones((n, 8), dtype=torch.long),
+            }
+
+    records = [
+        {
+            "turn_text": "I live in Austin",
+            "timestamp": "2025-01-01",
+            "candidates": [],
+            "salience_label": 1,
+            "state_change_label": 1,
+            "is_write": 1,
+        },
+        {
+            "turn_text": "Living in Austin is great",
+            "timestamp": "2025-02-01",
+            "candidates": [{"entity": "user", "relation": "lives_in", "value": "Austin"}],
+            "salience_label": 1,
+            "state_change_label": 0,
+            "is_write": 0,
+        },
+    ]
+    feats, sal_y, sg_y = extract_phase_b_features(model, records, _StubTok(), "cpu")
+    assert feats.shape == (2, 4)
+    sal_tau, sg_tau, metrics = train_phase_b_state_gate(
+        model, feats, sg_y, feats, sg_y, sal_y, "cpu", epochs=3
+    )
+    assert 0.0 <= sal_tau <= 1.0
+    assert 0.0 <= sg_tau <= 1.0
+    assert "state_gate_recall" in metrics
