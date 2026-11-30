@@ -151,3 +151,54 @@ def generate_memsynth_dataset(
                 MemoryOperation(op="ADD", entity="user", relation="hobby", value=hobby, t_valid=ts5, episodic_summary=ep5),
             ]
         else:
+            t5 = f"I adopted a {pet} two days ago!"
+            resolved5 = _resolve_relative_date(ts5, -2)
+            ops5 = [MemoryOperation(op="ADD", entity="user", relation="pet", value=pet, t_valid=resolved5)]
+        batch5 = MemoryOperationBatch(operations=ops5)
+        cands5 = list(existing.values())[:5]
+        if not validate_temporal_consistency(existing, batch5, ts5):
+            sft_records.append(
+                _make_sft_record(
+                    conv_id, 5, ts5, t5, cands5, batch5.to_json(),
+                    salience_label=1, state_change_label=1, skip_type=None,
+                    state_features=[0.25, 0.05, 0.05], prev_turns=history[-2:],
+                )
+            )
+            for idx, op in enumerate(ops5):
+                aid = f"{conv_id}_b{idx}"
+                existing[aid] = MemoryAtom(
+                    atom_id=aid, entity=op.entity, relation=op.relation, value=op.value,
+                    t_valid=op.t_valid, episodic_summary=op.episodic_summary,
+                )
+            history.append(t5)
+            stats.total_turns += 1
+            stats.write_turns += 1
+            stats.add_ops += len(ops5)
+
+        # Turns 6-8 (chitchat NOOPs, ending with anaphoric prompt)
+        emit_chitchat_noop(6, "2025-02-10", rng.choice(_NOOP_TURNS))
+        emit_chitchat_noop(7, "2025-03-01", rng.choice(_NOOP_TURNS))
+        emit_chitchat_noop(8, "2025-04-18", f"Assistant: Are you still living in {city1}?")
+
+        # Turn 9 (WRITE - Anaphoric UPDATE with relative date "yesterday")
+        ts9 = "2025-04-18"
+        resolved9 = _resolve_relative_date(ts9, -1)
+        t9 = f"No, I moved to {city2} yesterday, though I'm still working as a {job}."
+        city_atom_id = next(
+            aid for aid, a in existing.items() if a.relation == "lives_in" and a.t_invalid is None
+        )
+        ops9 = [
+            MemoryOperation(
+                op="UPDATE",
+                target_id=city_atom_id,
+                entity="user",
+                relation="lives_in",
+                value=city2,
+                t_valid=resolved9,
+            )
+        ]
+        batch9 = MemoryOperationBatch(operations=ops9)
+        cands9 = list(existing.values())[:5]
+        if not validate_temporal_consistency(existing, batch9, ts9):
+            chosen_json = batch9.to_json()
+            parse_memory_operations(chosen_json)
