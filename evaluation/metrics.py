@@ -111,3 +111,32 @@ def latency_percentiles(latencies_ms: Sequence[float]) -> dict[str, float]:
         "p95_ms": float(np.percentile(arr, 95)),
         "mean_ms": float(np.mean(arr)),
     }
+
+
+def binary_classification_metrics(
+    y_true: Sequence[int], y_pred: Sequence[int]
+) -> dict[str, float]:
+    """Compute accuracy, precision, recall, binary F1, and macro F1."""
+    if not y_true:
+        return {"accuracy": 0.0, "precision": 0.0, "recall": 0.0, "binary_f1": 0.0, "macro_f1": 0.0}
+    tp = sum(1 for t, p in zip(y_true, y_pred) if t == 1 and p == 1)
+    fp = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 1)
+    fn = sum(1 for t, p in zip(y_true, y_pred) if t == 1 and p == 0)
+    tn = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 0)
+
+    acc = (tp + tn) / len(y_true)
+    prec = tp / max(1, tp + fp)
+    rec = tp / max(1, tp + fn)
+    f1_pos = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+
+    prec_neg = tn / max(1, tn + fn)
+    rec_neg = tn / max(1, tn + fp)
+    f1_neg = (2 * prec_neg * rec_neg / (prec_neg + rec_neg)) if (prec_neg + rec_neg) > 0 else 0.0
+    macro_f1 = 0.5 * (f1_pos + f1_neg)
+    return {
+        "accuracy": float(acc),
+        "precision": float(prec),
+        "recall": float(rec),
+        "binary_f1": float(f1_pos),
+        "macro_f1": float(macro_f1),
+    }
