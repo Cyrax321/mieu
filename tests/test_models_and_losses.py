@@ -134,3 +134,37 @@ def test_dpo_ref_policy_is_sft(monkeypatch, tmp_path):
     class _FakePeftSFT:
         @classmethod
         def from_pretrained(cls, path, torch_dtype=None):
+            calls.append("load_sft_peft")
+            return cls()
+
+        def merge_and_unload(self):
+            calls.append("merge_and_unload")
+            return _FakeMerged()
+
+    def _fake_get_peft_model(base, cfg):
+        calls.append("attach_fresh_dpo_lora")
+        return base
+
+    monkeypatch.setattr(peft, "AutoPeftModelForCausalLM", _FakePeftSFT)
+    monkeypatch.setattr(peft, "get_peft_model", _fake_get_peft_model)
+
+    model, ref = load_dpo_model_and_ref(ckpt, {"use_lora": True}, torch.float32, "cpu")
+    assert ref is None
+    assert calls == ["load_sft_peft", "merge_and_unload", "attach_fresh_dpo_lora"]
+
+
+def test_embedding_anchor_loss_zero_on_identical_embeddings():
+    anchor = EmbeddingAnchorLoss()
+    v = torch.randn(4, 768)
+    assert abs(anchor(v, v.clone()).item()) < 1e-6
+
+    drifted = v + torch.randn_like(v) * 0.5
+    assert anchor(drifted, v).item() > 0.01
+
+
+def test_phase_b_real_feature_extraction_and_state_gate_training():
+    from training.train_memgate import extract_phase_b_features, train_phase_b_state_gate
+
+    cfg = MemGateConfig(backbone="dummy", hidden_size=32, embedding_dim=16, max_seq_length=32)
+    model = MemGateModel(cfg, encoder=_DummyEncoder(vocab_size=128, hidden_size=32))
+
