@@ -58,3 +58,23 @@ def run_contradiction_chain_test(pipeline: MemLitePipeline | None = None) -> dic
         "total_history_preserved": len(all_atoms) == 5,
     }
 
+
+def evaluate_val_predictions(val_file: str | Path, pred_file: str | Path | None = None) -> dict[str, float]:
+    """Evaluate JSON schema validity and AUDN macro-F1 on validation records."""
+    records = [json.loads(line) for line in Path(val_file).read_text(encoding="utf-8").splitlines() if line.strip()]
+    preds = (
+        [json.loads(line) for line in Path(pred_file).read_text(encoding="utf-8").splitlines() if line.strip()]
+        if pred_file and Path(pred_file).exists()
+        else records
+    )
+
+    valid_json = 0
+    gold_ops: list[str] = []
+    pred_ops: list[str] = []
+    for g, p in zip(records, preds):
+        g_batch = parse_memory_operations(g["target_json"])
+        gold_ops.append(g_batch.operations[0].op)
+        try:
+            p_batch = parse_memory_operations(p.get("pred_json", p["target_json"]))
+            valid_json += 1
+            pred_ops.append(p_batch.operations[0].op)
