@@ -38,3 +38,23 @@ class DriveSyncManager:
         if not src_path.exists():
             raise FileNotFoundError(f"Cannot sync missing path: {src_path}")
 
+        dest = self.base_dir / (dest_subdir or src_path.name)
+        if src_path.is_dir():
+            shutil.copytree(src_path, dest, dirs_exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dest)
+        return dest
+
+    def sync_standard_artifacts(self) -> dict[str, str]:
+        """Sync logs, evaluation, experiments, checkpoints, and outputs if present."""
+        synced: dict[str, str] = {}
+        for folder in ("logs", "evaluation", "experiments", "checkpoints", "outputs", "configs"):
+            if Path(folder).exists():
+                dest = self.sync_path(folder, folder)
+                synced[folder] = str(dest)
+        return synced
+
+    def run_and_log(self, cmd: list[str], log_name: str) -> int:
+        """Run a subprocess, tee stdout/stderr to logs/<log_name>.log, and sync to Drive."""
+        log_file = self.logs_dir / f"{log_name}.log"
