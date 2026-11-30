@@ -67,3 +67,72 @@ class HFDenseEmbedder:
             out = self.model(input_ids=enc["input_ids"], attention_mask=enc["attention_mask"])
             cls = out.last_hidden_state[:, 0]
             cls = torch.nn.functional.normalize(cls, p=2, dim=-1)
+            return cls[0].cpu().numpy().astype(np.float32)
+
+
+def load_locomo(locomo_path: str | Path, auto_download: bool = True) -> list[dict[str, Any]]:
+    path = Path(locomo_path)
+    if not path.exists():
+        if not auto_download:
+            raise FileNotFoundError(f"LoCoMo file not found: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"[EXP-001] Downloading LoCoMo -> {path}")
+        urllib.request.urlretrieve(LOCOMO_URL, path)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_longmemeval_s(
+    longmemeval_path: str | Path | None = None,
+    max_samples: int = 100,
+) -> list[dict[str, Any]]:
+    if longmemeval_path and Path(longmemeval_path).exists():
+        data = json.loads(Path(longmemeval_path).read_text(encoding="utf-8"))
+    else:
+        from datasets import load_dataset
+
+        ds = load_dataset("xiaowu0162/longmemeval-cleaned", split="longmemeval_s")
+        data = list(ds)
+
+    if max_samples <= 0 or len(data) <= max_samples:
+        return data
+
+    by_type: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in data:
+        by_type[str(item.get("question_type", "unknown"))].append(item)
+
+    sampled: list[dict[str, Any]] = []
+    per_type = max(1, max_samples // max(1, len(by_type)))
+    for qtype in sorted(by_type):
+        sampled.extend(by_type[qtype][:per_type])
+    return sampled[:max_samples]
+
+
+def _extract_locomo_turns(conv_obj: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Extract (timestamp, dia_id, formatted_turn_text) from a LoCoMo conversation."""
+    conv = conv_obj.get("conversation", {})
+    turns: list[tuple[str, str, str]] = []
+    sess_keys = sorted(
+        [k for k in conv if k.startswith("session_") and not k.endswith("_date_time")],
+        key=lambda x: int(x.split("_")[1]),
+    )
+    for sk in sess_keys:
+        raw_dt = str(conv.get(f"{sk}_date_time", "2025-01-01"))
+        ts = raw_dt[:10]
+        for msg in conv.get(sk, []):
+            speaker = msg.get("speaker", "user")
+            dia_id = str(msg.get("dia_id", ""))
+            text = msg.get("text", "")
+            if text:
+                turns.append((ts, dia_id, f"[{raw_dt}] {speaker}: {text}"))
+    return turns
+
+
+def parse_evidence_ids(raw_evidence: list[str] | None) -> set[str]:
+    """Parse LoCoMo evidence list, splitting compound entries like 'D8:6; D9:17'."""
+    ids: set[str] = set()
+    for item in raw_evidence or []:
+        for part in re.split(r"[;,]\s*", str(item)):
+            part = part.strip()
+            if part:
+                ids.add(part)
+    return ids
