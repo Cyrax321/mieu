@@ -248,3 +248,53 @@ def load_real_dialogue_datasets(
     firewall: ContaminationFirewall | None = None,
     mock_real_data: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """Load train-only MSC and PersonaChat, map to MemLite format, and filter via firewall."""
+    if mock_real_data:
+        msc_rows = [
+            {
+                "sessions": [
+                    {
+                        "personas": ["I love hiking in the mountains.", "I have two golden retrievers."],
+                        "dialogue": [
+                            "Hey there, how is your week going?",
+                            "Pretty good! I love hiking in the mountains on weekends.",
+                            "That sounds fun! Do you have any pets?",
+                            "Yes, I have two golden retrievers at home.",
+                        ],
+                    },
+                    {
+                        "personas": ["I love hiking in the mountains."],
+                        "dialogue": [
+                            "Still enjoying the outdoors?",
+                            "Definitely, I love hiking in the mountains whenever I can.",
+                        ],
+                    },
+                ]
+            }
+        ]
+        pc_rows = [
+            {
+                "personality": ["I work as a nurse.", "I drink green tea every morning."],
+                "utterances": [
+                    {
+                        "history": [
+                            "Hi! What do you do for a living?",
+                            "I work as a nurse at a local clinic.",
+                            "Nice! Any morning routines?",
+                            "I drink green tea every morning before my shift.",
+                        ],
+                        "candidates": ["Sounds relaxing!"],
+                    }
+                ],
+            }
+        ]
+    else:
+        from datasets import load_dataset
+
+        msc_rows = [dict(r) for r in load_dataset("nayohan/multi_session_chat", split="train")]
+        pc_rows = [dict(r) for r in load_dataset("AlekseyKorshuk/persona-chat", split="train")]
+
+    msc_recs = map_msc_rows(msc_rows, max_records=msc_max)
+    pc_recs = map_personachat_rows(pc_rows, max_records=pc_max)
+
+    dropped = {"msc_dropped": 0, "pc_dropped": 0}
