@@ -78,3 +78,23 @@ def evaluate_val_predictions(val_file: str | Path, pred_file: str | Path | None 
             p_batch = parse_memory_operations(p.get("pred_json", p["target_json"]))
             valid_json += 1
             pred_ops.append(p_batch.operations[0].op)
+        except ValueError:
+            pred_ops.append("INVALID")
+
+    return {
+        "num_examples": float(len(records)),
+        "schema_validity": valid_json / max(1, len(records)),
+        "audn_macro_f1": audn_macro_f1(pred_ops, gold_ops),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run MIEU evaluation suite")
+    parser.add_argument("--val-file", type=str, default="data/processed/val_sft.jsonl")
+    parser.add_argument("--pred-file", type=str, default=None)
+    parser.add_argument("--output", type=str, default="experiments/results/eval_summary.json")
+    args = parser.parse_args()
+
+    results: dict[str, object] = {
+        "contradiction_chain": run_contradiction_chain_test(),
+        "latency_sanity": latency_percentiles([10.0, 12.0, 14.0]),
