@@ -98,3 +98,53 @@ def map_msc_rows(rows: list[dict[str, Any]], max_records: int = 8000) -> list[di
                             "conv_id": conv_id,
                             "turn_idx": len(history),
                             "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 0,
+                            "salience_label": 1,
+                            "state_change_label": 0,
+                            "skip_type": "redundant_fact",
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                else:
+                    batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 0,
+                            "salience_label": 0,
+                            "state_change_label": 0,
+                            "skip_type": "low_salience",
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                history.append(text[:512])
+                if len(records) >= max_records:
+                    return records
+    return records
+
+
+def map_personachat_rows(rows: list[dict[str, Any]], max_records: int = 5000) -> list[dict[str, Any]]:
+    """Map AlekseyKorshuk/persona-chat train rows into MemLite SFT/Gate records."""
+    records: list[dict[str, Any]] = []
+    for conv_idx, row in enumerate(rows):
+        conv_id = f"pc_{conv_idx:05d}"
+        personality = [str(p).strip() for p in (row.get("personality") or []) if str(p).strip()]
+        utterances = row.get("utterances") or []
+        if not utterances:
+            continue
+
+        last_utt = utterances[-1] if isinstance(utterances[-1], dict) else {}
+        dialog = last_utt.get("history") or []
+        if isinstance(last_utt.get("candidates"), list) and last_utt["candidates"]:
