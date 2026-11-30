@@ -48,3 +48,28 @@ def test_contamination_firewall_blocks_13gram_overlap():
 
 def test_conversation_level_split_has_zero_overlap():
     sft_recs, _, _ = generate_memsynth_dataset(num_conversations=20, seed=42)
+    train_recs, val_recs = split_by_conversation(sft_recs, val_ratio=0.2, seed=42)
+    train_convs = {r["conv_id"] for r in train_recs}
+    val_convs = {r["conv_id"] for r in val_recs}
+    assert len(train_convs & val_convs) == 0
+    assert len(val_convs) == 4
+
+
+def test_vodpo_pair_scorer_and_error_tagger():
+    from training.generate_vodpo_pairs import build_vodpo_pair, classify_vodpo_candidate
+
+    existing = {
+        "c_0": {
+            "atom_id": "c_0",
+            "entity": "user",
+            "relation": "lives_in",
+            "value": "Austin",
+            "t_valid": "2025-01-10",
+        }
+    }
+    rec = {
+        "conv_id": "conv_1",
+        "timestamp": "2025-04-18",
+        "turn_text": "I moved to Seattle yesterday.",
+        "candidates": [existing["c_0"]],
+        "target_json": '[{"op": "UPDATE", "target_id": "c_0", "entity": "user", "relation": "lives_in", "value": "Seattle", "t_valid": "2025-04-17"}]',
