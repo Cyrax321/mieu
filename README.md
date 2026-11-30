@@ -1,39 +1,48 @@
-# MIEU (`MIEU-M1-Mini`)
+# MIEU (`MIEU-M1-Nano` & `MIEU-M1-Mini`)
 
-**MIEU-M1-Mini** is an Apache-2.0, sub-1B active-parameter bi-temporal agent memory system designed for local CPU and edge deployment.
+**MIEU** is an open-weight, Apache-2.0 bi-temporal agent memory model family designed for consumer CPU and edge deployment.
 
-## Architecture
+## Models
 
-MIEU-M1-Mini decouples memory admission from atomic state consolidation:
+| Model | Params | Backbone | Role |
+| :--- | :---: | :--- | :--- |
+| **`MIEU-M1-Nano`** | 149M | `Alibaba-NLP/gte-modernbert-base` (CLS) | Stage-1a salience gate, Stage-1.5 conflict reranker, Stage-1b state-conditioned novelty gate, 256-d retriever |
+| **`MIEU-M1-Mini`** | 0.75B total | `MIEU-M1-Nano` + `Qwen/Qwen3-0.6B` | End-to-end bi-temporal memory consolidator emitting `ADD \| UPDATE \| DELETE \| NOOP` in canonical `E-R-V-T` schema |
 
-1. **Stage 1 — MIEU-M1-Nano (`MemGate-149M`)** (`Alibaba-NLP/gte-modernbert-base`, CLS pooling): Runs on every conversational turn (<15 ms on CPU in ONNX INT8) with Stage-1a salience gating, Stage-1.5 conflict reranking, and Stage-1b state-conditioned novelty gating.
-2. **Stage 2 — `MemCore-600M`** (`Qwen/Qwen3-0.6B`, non-thinking mode): Triggered only on state-changing `WRITE` turns. Emits schema-constrained `ADD | UPDATE | DELETE | NOOP` operations in the canonical `E-R-V-T` schema.
-3. **Storage — Embedded SQLite Hybrid Store**: Zero-dependency SQLite with Porter-stemmed FTS5 BM25 + dense cosine similarity fused via Reciprocal Rank Fusion (`k=60`) and soft bi-temporal invalidation (`t_invalid`).
+## Hugging Face Repository Structure
 
-## Installation
+`MIEU-M1-Nano` and `MIEU-M1-Mini` are published to **two strictly isolated Hugging Face repositories**:
+
+- **`<namespace>/MIEU-M1-Nano`**:
+  - Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `memgate.pt`, `calibrated_thresholds.json`), `manifest.json`, `LICENSE`, `README.md`
+  - Subfolders: `fp32/`, `fp16/`, `onnx-int8/` (`mieu_m1_nano_encode_fp32.onnx`, `mieu_m1_nano_encode_int8.onnx`, `mieu_m1_nano_conflict_fp32.onnx`, `mieu_m1_nano_conflict_int8.onnx`, `mieu_m1_nano_state_gate.onnx`), `evaluation/`, `logs/`, `configs/`
+- **`<namespace>/MIEU-M1-Mini`**:
+  - Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `generation_config.json`), `manifest.json`, `LICENSE`, `README.md`
+  - Subfolders: `fp32/`, `fp16/`, `gguf/` (`MIEU-M1-Mini-Q4_K_M.gguf`, `MIEU-M1-Mini-Q8_0.gguf`), `evaluation/`, `logs/`, `configs/`
+
+## Training Dataset Mixture
+
+Protected by a 13-gram `ContaminationFirewall` against held-out benchmarks (`LoCoMo`, `LongMemEval`, `MemoryAgentBench`):
+- ~40% `nayohan/multi_session_chat` (`train`)
+- ~25% `AlekseyKorshuk/persona-chat` (`train`)
+- ~15% `YuWangX/Memalpha-full` (`train`, excluding `icl_*` and `lme_*`)
+- ~20% `MemSynth` (surgical `UPDATE`, soft `DELETE`, relative-to-absolute date resolution, redundant-fact `NOOP`s)
+
+## Quickstart
 
 ```bash
 pip install -e ".[train,export,eval,dev]"
-```
 
-For lightweight CPU inference only (no PyTorch required when using ONNX/GGUF):
+# Standalone Evaluation (anytime)
+PYTHONPATH=src:. python3 evaluation/evaluate.py --model-dir outputs/mieu_release --splits train val test --output evaluation/results/combined_metrics.json
 
-```bash
-pip install -e .
-```
-
-## Quick Start (Colab T4 16 GB)
-
-Open [notebooks/mieu_m1_colab_t4.ipynb](notebooks/mieu_m1_colab_t4.ipynb) in Google Colab with a **T4 GPU**.
-
-## CLI Usage
-
-```bash
+# CLI Usage
 mieu --db memory.sqlite add --relation lives_in --value Seattle --t-valid 2025-04-01
 mieu --db memory.sqlite query "Where does the user live?" --active-only
-mieu --db memory.sqlite stats
 ```
+
+For one-click Colab T4 training, Drive sync, export, and HF Hub publication, open [notebooks/mieu_m1_colab_t4.ipynb](notebooks/mieu_m1_colab_t4.ipynb).
 
 ## License
 
-Apache-2.0 (compatible with `Alibaba-NLP/gte-modernbert-base`, `Qwen/Qwen3-0.6B`, and `YuWangX/Memalpha-full`).
+Apache-2.0
