@@ -69,6 +69,11 @@ def main() -> None:
         counts["personachat"] = len(pc_recs)
         drops["msc_dropped"] = real_drops["msc_dropped"]
         drops["pc_dropped"] = real_drops["pc_dropped"]
+        if args.include_real_datasets and not args.mock_real_data:
+            if counts["msc"] == 0:
+                raise RuntimeError("Real dataset enforcement failed: 0 records from nayohan/multi_session_chat.")
+            if counts["personachat"] == 0:
+                raise RuntimeError("Real dataset enforcement failed: 0 records from AlekseyKorshuk/persona-chat.")
         all_sft.extend(msc_recs)
         all_sft.extend(pc_recs)
 
@@ -82,6 +87,8 @@ def main() -> None:
         )
         counts["memalpha"] = len(ma_recs)
         drops["memalpha_dropped"] = rem_ma
+        if args.include_real_datasets and not args.mock_real_data and counts["memalpha"] == 0:
+            raise RuntimeError("Real dataset enforcement failed: 0 records from YuWangX/Memalpha-full.")
         all_sft.extend(ma_recs)
 
     write_pct = 100.0 * stats.write_turns / max(1, stats.total_turns)
