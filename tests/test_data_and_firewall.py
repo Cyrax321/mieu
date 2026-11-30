@@ -98,3 +98,28 @@ def test_memsynth_redundant_fact_distribution():
     write_ratio = stats.write_turns / stats.total_turns
     chitchat_ratio = stats.noop_chitchat_turns / stats.total_turns
     redundant_ratio = stats.noop_redundant_turns / stats.total_turns
+
+    assert 0.25 <= write_ratio <= 0.35
+    assert 0.50 <= chitchat_ratio <= 0.60
+    assert 0.12 <= redundant_ratio <= 0.20
+    assert stats.rejected_by_verifier == 0
+
+    redundant_recs = [r for r in sft_recs if r.get("skip_type") == "redundant_fact"]
+    assert len(redundant_recs) == stats.noop_redundant_turns
+    assert all(r["salience_label"] == 1 and r["state_change_label"] == 0 for r in redundant_recs)
+
+
+def test_real_dialogue_loaders_and_memalpha_filter():
+    fw = ContaminationFirewall(ngram_size=13)
+    msc_recs, pc_recs, drops = load_real_dialogue_datasets(
+        msc_max=100, pc_max=100, firewall=fw, mock_real_data=True
+    )
+    assert len(msc_recs) == 6
+    assert len(pc_recs) == 5
+    assert any(r["skip_type"] == "redundant_fact" for r in msc_recs)
+    assert any(r["is_write"] == 1 for r in pc_recs)
+    assert drops == {"msc_dropped": 0, "pc_dropped": 0}
+
+    assert is_allowed_memalpha_source("perltqa") is True
+    assert is_allowed_memalpha_source("icl_trec") is False
+    assert is_allowed_memalpha_source("lme_longmemeval") is False
