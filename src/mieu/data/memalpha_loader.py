@@ -78,3 +78,20 @@ def load_memalpha_sft(
     elif parquet_path and Path(parquet_path).exists():
         from datasets import load_dataset
 
+        ds = load_dataset("parquet", data_files=str(parquet_path), split="train")
+    else:
+        from datasets import load_dataset
+
+        ds = load_dataset("YuWangX/Memalpha-full", split="train")
+
+    mapped: list[dict[str, Any]] = []
+    for idx, row in enumerate(ds):
+        rec = _map_memalpha_row(dict(row), idx)
+        if rec is not None:
+            mapped.append(rec)
+        if max_samples > 0 and len(mapped) >= max_samples:
+            break
+
+    if firewall is not None:
+        return firewall.filter_examples(mapped, text_key="turn_text")
+    return mapped, 0
