@@ -205,3 +205,72 @@ def train_phase_b_state_gate(
     return sal_tau, sg_tau, metrics
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train MIEU-M1-Nano (Two-Phase)")
+    parser.add_argument("--config", type=str, default="configs/training_t4.yaml")
+    parser.add_argument("--model-config", type=str, default="configs/model.yaml")
+    parser.add_argument("--train-file", type=str, default="data/processed/train_sft.jsonl")
+    parser.add_argument("--val-file", type=str, default="data/processed/val_sft.jsonl")
+    parser.add_argument("--resume-from-checkpoint", type=str, default=None)
+    parser.add_argument("--require-gpu", action="store_true", help="Abort instead of falling back to CPU")
+    parser.add_argument("--max-steps", type=int, default=0)
+    args = parser.parse_args()
+
+    if args.require_gpu and not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU required (--require-gpu set) but torch.cuda.is_available() is False.")
+
+    t_cfg = yaml.safe_load(Path(args.config).read_text())
+    m_cfg = yaml.safe_load(Path(args.model_config).read_text())
+    gate_cfg = m_cfg["memgate"]
+    train_cfg = t_cfg["memgate_sft"]
+    hw_cfg = t_cfg["hardware"]
+
+    set_seed(hw_cfg["seed"])
+    device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    use_fp16 = device == "cuda" and hw_cfg["precision"] == "fp16"
+    use_bf16 = device == "cuda" and hw_cfg["precision"] == "bf16"
+    pin_mem = device == "cuda"
+    workers = 2 if device == "cuda" else 0
+
+    tokenizer = AutoTokenizer.from_pretrained(gate_cfg["backbone"])
+    train_records = load_jsonl(args.train_file)
+    val_records = load_jsonl(args.val_file)
+
+    train_ds = MemGateDataset(train_records, tokenizer, gate_cfg["max_seq_length"])
+    collator = make_memgate_collator(tokenizer, gate_cfg["max_seq_length"])
+
+    precomp_loader = DataLoader(
+        train_ds, batch_size=train_cfg["micro_batch_size"] * 2, shuffle=False,
+        collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+    )
+    train_loader = DataLoader(
+        train_ds, batch_size=train_cfg["micro_batch_size"], shuffle=True,
+        collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+    )
+
+    model = MemGateModel(
+        MemGateConfig(
+            backbone=gate_cfg["backbone"],
+            hidden_size=gate_cfg["hidden_size"],
+            embedding_dim=gate_cfg["embedding_dim"],
+            max_seq_length=gate_cfg["max_seq_length"],
+            pooling_mode=gate_cfg.get("pooling_mode", "cls"),
+            use_embedding_proj=gate_cfg.get("use_embedding_proj", True),
+            use_conflict_reranker=gate_cfg.get("use_conflict_reranker", True),
+            use_state_conditioned_gate=gate_cfg.get("use_state_conditioned_gate", True),
+            attn_implementation=gate_cfg.get("attn_implementation", "sdpa"),
+            reference_compile=gate_cfg.get("reference_compile", False),
+            projection_dropout=gate_cfg["projection_dropout"],
+        )
+    ).to(device)
+
+    use_anchor = gate_cfg.get("use_embedding_anchor", True)
+    anchor_weight = gate_cfg.get("anchor_weight", 0.25) if use_anchor else 0.0
+    teacher_cls_tensor = precompute_teacher_cls(model, precomp_loader, device) if use_anchor else None
+
+    loss_fn = MemGateMultiTaskLoss(
+        focal_alpha=gate_cfg["focal_alpha"],
+        focal_gamma=gate_cfg["focal_gamma"],
+        infonce_temp=gate_cfg["infonce_temperature"],
+        w_admission=train_cfg["loss_weights"]["admission_focal"],
+        w_state_gate=0.0,
