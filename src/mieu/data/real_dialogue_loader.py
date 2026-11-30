@@ -298,3 +298,8 @@ def load_real_dialogue_datasets(
     pc_recs = map_personachat_rows(pc_rows, max_records=pc_max)
 
     dropped = {"msc_dropped": 0, "pc_dropped": 0}
+    if firewall is not None:
+        msc_recs, dropped["msc_dropped"] = firewall.filter_examples(msc_recs, text_key="turn_text")
+        pc_recs, dropped["pc_dropped"] = firewall.filter_examples(pc_recs, text_key="turn_text")
+
+    return msc_recs, pc_recs, dropped
