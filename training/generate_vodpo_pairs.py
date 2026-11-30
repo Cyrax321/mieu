@@ -26,3 +26,31 @@ def classify_vodpo_candidate(
     try:
         cand_batch = parse_memory_operations(raw_output)
     except ValueError:
+        return False, "json_invalid"
+
+    gold_batch = parse_memory_operations(gold_json)
+    temp_errs = validate_temporal_consistency(existing_atoms, cand_batch, turn_timestamp)
+    if temp_errs:
+        joined = " ".join(temp_errs)
+        if "duplicates active triple" in joined:
+            return False, "duplicate_add"
+        if "unknown target_id" in joined or "already-invalidated" in joined:
+            return False, "wrong_target_id"
+        return False, "json_invalid"
+
+    gold_ops = [op.op for op in gold_batch.operations]
+    cand_ops = [op.op for op in cand_batch.operations]
+
+    if "DELETE" in cand_ops and "DELETE" not in gold_ops:
+        return False, "hallucinated_delete"
+    if "UPDATE" in gold_ops and "UPDATE" not in cand_ops:
+        if "ADD" in cand_ops:
+            return False, "duplicate_add"
+        return False, "missing_update"
+
+    def _sig(batch) -> list[tuple]:
+        return [
+            (
+                o.op,
+                o.target_id,
+                o.entity.lower(),
