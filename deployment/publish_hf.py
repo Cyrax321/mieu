@@ -1,10 +1,11 @@
-"""Automated Hugging Face Hub publisher for MIEU-M1-Nano and MIEU-M1-Mini."""
+"""Isolated Hugging Face Hub publisher for MIEU-M1-Nano and MIEU-M1-Mini."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,26 @@ def build_hf_model_card(
     params_str: str,
     eval_summary: dict[str, Any] | None = None,
 ) -> str:
-    """Generate structured Hugging Face README.md model card for MIEU variants."""
+    """Generate structured Hugging Face README.md model card for a specific MIEU variant."""
     eval_block = json.dumps(eval_summary, indent=2) if eval_summary else "{}"
+    if model_name == "MIEU-M1-Nano":
+        formats_block = (
+            "- Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `memgate.pt`, `calibrated_thresholds.json`)\n"
+            "- `fp32/`: Full-precision weights\n"
+            "- `fp16/`: Half-precision weights\n"
+            "- `onnx-int8/`: `mieu_m1_nano_encode_fp32.onnx`, `mieu_m1_nano_encode_int8.onnx`, "
+            "`mieu_m1_nano_conflict_fp32.onnx`, `mieu_m1_nano_conflict_int8.onnx`, `mieu_m1_nano_state_gate.onnx`\n"
+            "- `evaluation/`, `logs/`, `configs/`: Nano metrics, training logs, and model configs"
+        )
+    else:
+        formats_block = (
+            "- Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `generation_config.json`)\n"
+            "- `fp32/`: Full-precision weights\n"
+            "- `fp16/`: Half-precision weights\n"
+            "- `gguf/`: `MIEU-M1-Mini-Q4_K_M.gguf`, `MIEU-M1-Mini-Q8_0.gguf`\n"
+            "- `evaluation/`, `logs/`, `configs/`: Mini metrics, SFT/VO-DPO logs, and configs"
+        )
+
     return f"""---
 license: apache-2.0
 library_name: transformers
@@ -25,8 +44,6 @@ tags:
   - mieu
   - agent-memory
   - bi-temporal
-  - onnx
-  - gguf
 ---
 
 # {model_name}
@@ -40,19 +57,83 @@ tags:
 - **Parameters**: {params_str}
 - **License**: Apache-2.0
 
-## Export Formats
-- Root: Native Hugging Face weights (`model.safetensors`, `config.json`, tokenizer)
-- `fp32/`: Full-precision weights
-- `fp16/`: Half-precision weights
-- `onnx-int8/`: ONNX FP32 & INT8 quantized graphs (`MIEU-M1-Nano`)
-- `gguf/`: GGUF `Q4_K_M` and `Q8_0` (`MIEU-M1-Mini`)
-- `evaluation/` & `logs/`: Benchmark reports and training history
+## Repository Contents
+{formats_block}
 
 ## Evaluation Summary
 ```json
 {eval_block}
 ```
 """
+
+
+def stage_isolated_hf_bundle(
+    variant: str,
+    release_dir: str | Path,
+    eval_dir: str | Path = "evaluation/results",
+    logs_dir: str | Path = "logs",
+    configs_dir: str | Path = "configs",
+) -> Path | None:
+    """Stage an isolated upload directory containing ONLY artifacts belonging to `variant`."""
+    rel = Path(release_dir)
+    var_dir = rel / variant
+    if not var_dir.exists():
+        return None
+
+    stage_dir = rel / f"_hf_stage_{variant}"
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    shutil.copytree(var_dir, stage_dir)
+
+    if Path("LICENSE").exists():
+        shutil.copy2("LICENSE", stage_dir / "LICENSE")
+
+    # Variant-isolated configs
+    cfg_dst = stage_dir / "configs"
+    cfg_dst.mkdir(parents=True, exist_ok=True)
+    allowed_cfgs = (
+        ("model.yaml", "training_t4.yaml")
+        if variant == "MIEU-M1-Nano"
+        else ("model.yaml", "training_t4.yaml", "evaluation.yaml")
+    )
+    for cname in allowed_cfgs:
+        csrc = Path(configs_dir) / cname
+        if csrc.exists():
+            shutil.copy2(csrc, cfg_dst / cname)
+
+    # Variant-isolated evaluation metrics
+    eval_dst = stage_dir / "evaluation"
+    eval_dst.mkdir(parents=True, exist_ok=True)
+    metric_file = (
+        Path(eval_dir) / ("nano_metrics.json" if variant == "MIEU-M1-Nano" else "mini_metrics.json")
+    )
+    eval_summary = None
+    if metric_file.exists():
+        shutil.copy2(metric_file, eval_dst / metric_file.name)
+        eval_summary = json.loads(metric_file.read_text(encoding="utf-8"))
+
+    # Variant-isolated logs (never mix Nano and Mini logs, never upload checkpoints/)
+    logs_dst = stage_dir / "logs"
+    logs_dst.mkdir(parents=True, exist_ok=True)
+    allowed_log_prefixes = (
+        ("train_nano", "export_variants")
+        if variant == "MIEU-M1-Nano"
+        else ("train_mini", "vodpo_pairs", "export_variants")
+    )
+    if Path(logs_dir).exists():
+        for lp in Path(logs_dir).glob("*.log"):
+            if lp.name.startswith(allowed_log_prefixes):
+                shutil.copy2(lp, logs_dst / lp.name)
+
+    backbone, params_str = (
+        ("Alibaba-NLP/gte-modernbert-base", "149M")
+        if variant == "MIEU-M1-Nano"
+        else ("Qwen/Qwen3-0.6B", "749M total (149M + 600M)")
+    )
+    (stage_dir / "README.md").write_text(
+        build_hf_model_card(variant, backbone, params_str, eval_summary), encoding="utf-8"
+    )
+    return stage_dir
 
 
 def upload_folder_with_retry(
@@ -84,7 +165,7 @@ def publish_mieu_to_hf(
     token: str | None = None,
     private: bool = False,
 ) -> dict[str, Any]:
-    """Publish MIEU-M1-Nano and MIEU-M1-Mini artifacts to Hugging Face Hub."""
+    """Publish strictly isolated MIEU-M1-Nano and MIEU-M1-Mini repos to Hugging Face Hub."""
     hf_token = token or os.environ.get("HF_TOKEN")
     if not hf_token:
         print("[publish_hf] HF_TOKEN not set; skipping Hugging Face Hub upload (dry-run safe).")
@@ -93,45 +174,24 @@ def publish_mieu_to_hf(
     from huggingface_hub import HfApi
 
     api = HfApi(token=hf_token)
-    rel = Path(release_dir)
-    eval_summary = None
-    eval_file = Path("experiments/results/eval_summary.json")
-    if eval_file.exists():
-        eval_summary = json.loads(eval_file.read_text(encoding="utf-8"))
-
-    specs = [
-        ("MIEU-M1-Nano", "Alibaba-NLP/gte-modernbert-base", "149M"),
-        ("MIEU-M1-Mini", "Qwen/Qwen3-0.6B", "749M total (149M + 600M)"),
-    ]
     published: list[str] = []
 
-    for variant, backbone, params_str in specs:
-        var_dir = rel / variant
-        if not var_dir.exists():
+    for variant in ("MIEU-M1-Nano", "MIEU-M1-Mini"):
+        stage_dir = stage_isolated_hf_bundle(variant, release_dir=release_dir)
+        if stage_dir is None:
             continue
         repo_id = f"{hf_namespace}/{variant}"
         api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
-        (var_dir / "README.md").write_text(
-            build_hf_model_card(variant, backbone, params_str, eval_summary), encoding="utf-8"
-        )
-        if Path("LICENSE").exists():
-            (var_dir / "LICENSE").write_text(Path("LICENSE").read_text(encoding="utf-8"), encoding="utf-8")
-        if (rel / "manifest.json").exists():
-            (var_dir / "manifest.json").write_text((rel / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
-
-        upload_folder_with_retry(api, var_dir, repo_id, path_in_repo=".")
-        for extra in ("evaluation", "experiments", "logs"):
-            if Path(extra).exists():
-                upload_folder_with_retry(api, Path(extra), repo_id, path_in_repo=extra)
-
+        upload_folder_with_retry(api, stage_dir, repo_id, path_in_repo=".")
+        shutil.rmtree(stage_dir, ignore_errors=True)
         published.append(f"https://huggingface.co/{repo_id}")
-        print(f"[publish_hf] Published -> https://huggingface.co/{repo_id}")
+        print(f"[publish_hf] Published isolated repo -> https://huggingface.co/{repo_id}")
 
     return {"status": "published", "repos": published}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Publish MIEU models to Hugging Face Hub")
+    parser = argparse.ArgumentParser(description="Publish isolated MIEU models to HF Hub")
     parser.add_argument("--namespace", type=str, required=True, help="HF username or org")
     parser.add_argument("--release-dir", type=str, default="outputs/mieu_release")
     parser.add_argument("--token", type=str, default=None, help="HF_TOKEN (or set env HF_TOKEN)")
