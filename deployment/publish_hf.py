@@ -48,3 +48,28 @@ tags:
 - `gguf/`: GGUF `Q4_K_M` and `Q8_0` (`MIEU-M1-Mini`)
 - `evaluation/` & `logs/`: Benchmark reports and training history
 
+## Evaluation Summary
+```json
+{eval_block}
+```
+"""
+
+
+def upload_folder_with_retry(
+    api: Any,
+    folder_path: Path,
+    repo_id: str,
+    path_in_repo: str = ".",
+    max_retries: int = 3,
+) -> None:
+    for attempt in range(1, max_retries + 1):
+        try:
+            api.upload_folder(
+                folder_path=str(folder_path),
+                repo_id=repo_id,
+                path_in_repo=path_in_repo,
+                repo_type="model",
+            )
+            return
+        except Exception as exc:
+            if attempt == max_retries:
