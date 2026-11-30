@@ -148,3 +148,53 @@ def map_personachat_rows(rows: list[dict[str, Any]], max_records: int = 5000) ->
         last_utt = utterances[-1] if isinstance(utterances[-1], dict) else {}
         dialog = last_utt.get("history") or []
         if isinstance(last_utt.get("candidates"), list) and last_utt["candidates"]:
+            dialog = list(dialog) + [str(last_utt["candidates"][-1])]
+
+        stored: set[str] = set()
+        existing_atoms: list[dict[str, Any]] = []
+        history: list[str] = []
+        ts = "2024-06-01"
+
+        for t_idx, raw_text in enumerate(dialog):
+            text = str(raw_text).strip()
+            if not text:
+                continue
+            matched = next((p for p in personality if _token_overlap_ratio(text, p) >= 0.35), None)
+            if matched and matched not in stored:
+                op = MemoryOperation(
+                    op="ADD",
+                    entity="user",
+                    relation="persona_fact",
+                    value=matched,
+                    t_valid=ts,
+                    episodic_summary=matched,
+                )
+                batch = MemoryOperationBatch(operations=[op])
+                records.append(
+                    {
+                        "conv_id": conv_id,
+                        "turn_idx": t_idx,
+                        "timestamp": ts,
+                        "turn_text": text[:512],
+                        "prev_turns": history[-2:],
+                        "candidates": existing_atoms[:5],
+                        "target_json": batch.to_json(),
+                        "is_write": 1,
+                        "salience_label": 1,
+                        "state_change_label": 1,
+                        "skip_type": None,
+                        "has_conflict": 0,
+                        "source": "personachat",
+                    }
+                )
+                stored.add(matched)
+                existing_atoms.append(
+                    MemoryAtom(
+                        atom_id=f"{conv_id}_t{t_idx}",
+                        entity="user",
+                        relation="persona_fact",
+                        value=matched,
+                        t_valid=ts,
+                        episodic_summary=matched,
+                    ).to_dict()
+                )
