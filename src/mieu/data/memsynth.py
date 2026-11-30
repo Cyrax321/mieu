@@ -304,3 +304,7 @@ def _make_sft_record(
         "is_write": int(state_change_label),
         "salience_label": int(salience_label),
         "state_change_label": int(state_change_label),
+        "skip_type": skip_type,
+        "state_features": list(state_features or [0.0, 0.0, 0.0]),
+        "has_conflict": int(has_conflict),
+    }
