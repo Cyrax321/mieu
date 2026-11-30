@@ -11,22 +11,27 @@ from pathlib import Path
 
 
 class DriveSyncManager:
-    """Syncs outputs, logs, evaluation, configs, and code_snapshot to Drive (never checkpoints/)."""
+    """Syncs checkpoints, outputs, logs, evaluation, experiments, configs, and code_snapshot to Drive."""
 
     def __init__(
         self,
         run_id: str | None = None,
+        drive_root: str | Path | None = None,
         drive_root_name: str = "MIEU_Drive_Root",
         local_fallback_root: str | Path = "drive_backup",
     ) -> None:
-        self.run_id = run_id or datetime.now(timezone.utc).strftime("mieu_%Y%m%d_%H%M%S")
-        colab_drive = Path("/content/drive/MyDrive")
-        if colab_drive.exists():
-            self.base_dir = colab_drive / drive_root_name / self.run_id
-            self.is_colab_drive = True
+        self.run_id = run_id or os.environ.get("RUN_ID") or datetime.now(timezone.utc).strftime("mieu_%Y%m%d_%H%M%S")
+
+        if drive_root:
+            self.base_dir = Path(drive_root)
         else:
-            self.base_dir = Path(local_fallback_root) / drive_root_name / self.run_id
-            self.is_colab_drive = False
+            colab_drive = Path("/content/drive/MyDrive")
+            if colab_drive.exists():
+                self.base_dir = colab_drive / drive_root_name / self.run_id
+                self.is_colab_drive = True
+            else:
+                self.base_dir = Path(local_fallback_root) / drive_root_name / self.run_id
+                self.is_colab_drive = False
 
         self.logs_dir = Path("logs")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -51,13 +56,20 @@ class DriveSyncManager:
             shutil.copy2(src_path, dest)
         return dest
 
-    def sync_standard_artifacts(self) -> dict[str, str]:
-        """Sync outputs, logs, evaluation, configs, and lightweight code_snapshot (no checkpoints)."""
+    def sync_standard_artifacts(self, include_checkpoints: bool = True) -> dict[str, str]:
+        """Sync outputs, logs, evaluation, experiments, configs, checkpoints, and code_snapshot."""
         synced: dict[str, str] = {}
-        for folder in ("outputs", "logs", "evaluation", "configs"):
+
+        # Standard artifact directories
+        for folder in ("outputs", "logs", "evaluation", "experiments", "configs"):
             if Path(folder).exists():
                 dest = self.sync_path(folder, folder)
                 synced[folder] = str(dest)
+
+        # Checkpoints (now included by default for Drive backup)
+        if include_checkpoints and Path("checkpoints").exists():
+            dest = self.sync_path("checkpoints", "checkpoints")
+            synced["checkpoints"] = str(dest)
 
         # Lightweight code_snapshot/
         snap_root = self.base_dir / "code_snapshot"
@@ -69,6 +81,13 @@ class DriveSyncManager:
             self.sync_path("pyproject.toml", "code_snapshot/pyproject.toml")
         synced["code_snapshot"] = str(snap_root)
         return synced
+
+    def sync_checkpoints(self, checkpoint_dir: str = "checkpoints") -> str | None:
+        """Sync only the checkpoints directory to Drive."""
+        if Path(checkpoint_dir).exists():
+            dest = self.sync_path(checkpoint_dir, checkpoint_dir)
+            return str(dest)
+        return None
 
     def run_and_log(self, cmd: list[str], log_name: str) -> int:
         """Run a subprocess, tee stdout/stderr to logs/<log_name>.log, and sync to Drive."""
