@@ -198,3 +198,53 @@ def map_personachat_rows(rows: list[dict[str, Any]], max_records: int = 5000) ->
                         episodic_summary=matched,
                     ).to_dict()
                 )
+            elif matched and matched in stored:
+                batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                records.append(
+                    {
+                        "conv_id": conv_id,
+                        "turn_idx": t_idx,
+                        "timestamp": ts,
+                        "turn_text": text[:512],
+                        "prev_turns": history[-2:],
+                        "candidates": existing_atoms[:5],
+                        "target_json": batch.to_json(),
+                        "is_write": 0,
+                        "salience_label": 1,
+                        "state_change_label": 0,
+                        "skip_type": "redundant_fact",
+                        "has_conflict": 0,
+                        "source": "personachat",
+                    }
+                )
+            else:
+                batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                records.append(
+                    {
+                        "conv_id": conv_id,
+                        "turn_idx": t_idx,
+                        "timestamp": ts,
+                        "turn_text": text[:512],
+                        "prev_turns": history[-2:],
+                        "candidates": existing_atoms[:5],
+                        "target_json": batch.to_json(),
+                        "is_write": 0,
+                        "salience_label": 0,
+                        "state_change_label": 0,
+                        "skip_type": "low_salience",
+                        "has_conflict": 0,
+                        "source": "personachat",
+                    }
+                )
+            history.append(text[:512])
+            if len(records) >= max_records:
+                return records
+    return records
+
+
+def load_real_dialogue_datasets(
+    msc_max: int = 8000,
+    pc_max: int = 5000,
+    firewall: ContaminationFirewall | None = None,
+    mock_real_data: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
