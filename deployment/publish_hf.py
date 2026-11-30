@@ -23,3 +23,28 @@ license: apache-2.0
 library_name: transformers
 tags:
   - mieu
+  - agent-memory
+  - bi-temporal
+  - onnx
+  - gguf
+---
+
+# {model_name}
+
+**{model_name}** is part of the **MIEU** open-weight bi-temporal agent memory model family.
+
+## Model Details
+- **Model Family**: MIEU
+- **Model Variant**: {model_name}
+- **Backbone**: `{backbone}`
+- **Parameters**: {params_str}
+- **License**: Apache-2.0
+
+## Export Formats
+- Root: Native Hugging Face weights (`model.safetensors`, `config.json`, tokenizer)
+- `fp32/`: Full-precision weights
+- `fp16/`: Half-precision weights
+- `onnx-int8/`: ONNX FP32 & INT8 quantized graphs (`MIEU-M1-Nano`)
+- `gguf/`: GGUF `Q4_K_M` and `Q8_0` (`MIEU-M1-Mini`)
+- `evaluation/` & `logs/`: Benchmark reports and training history
+
