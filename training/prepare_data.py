@@ -38,3 +38,23 @@ def main() -> None:
                 eval_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
             except OSError:
                 pass
+    if eval_texts:
+        n_ngrams = firewall.index_eval_texts(eval_texts)
+        print(f"[prepare_data] Indexed {n_ngrams} 13-grams from {args.eval_dir}")
+
+    print(f"[prepare_data] Generating MemSynth ({args.num_conversations} conversations)...")
+    synth_sft, dpo_recs, stats = generate_memsynth_dataset(
+        num_conversations=args.num_conversations, seed=args.seed
+    )
+    for r in synth_sft:
+        r["source"] = "memsynth"
+
+    synth_sft, rem_synth = firewall.filter_examples(synth_sft, text_key="turn_text")
+    dpo_recs, rem_dpo = firewall.filter_examples(dpo_recs, text_key="turn_text")
+
+    all_sft = list(synth_sft)
+    counts = {"memsynth": len(synth_sft), "msc": 0, "personachat": 0, "memalpha": 0}
+    drops = {"memsynth_dropped": rem_synth, "dpo_dropped": rem_dpo, "msc_dropped": 0, "pc_dropped": 0, "memalpha_dropped": 0}
+
+    if args.include_real_datasets or args.mock_real_data:
+        from mieu.data.real_dialogue_loader import load_real_dialogue_datasets
