@@ -205,3 +205,72 @@ def evaluate_b0_locomo(
 ) -> dict[str, Any]:
     """Run Baseline B0 (Raw-Turn Hybrid or BM25-only Retrieval) on LoCoMo."""
     ingest_lats: list[float] = []
+    query_lats: list[float] = []
+    retrieved_tokens: list[int] = []
+    r1s, r5s, r8s, r10s, p5s, mrrs, maps, ndcg10s = [], [], [], [], [], [], [], []
+    ans_sub_ems: list[float] = []
+    f1s, ems, sub_ems = [], [], []
+    cat_f1: dict[str, list[float]] = defaultdict(list)
+
+    for conv_obj in convs[:max_convs]:
+        store = SQLiteMemoryStore(":memory:", vector_dim=vector_dim)
+        turns = _extract_locomo_turns(conv_obj)
+        for idx, (ts, dia_id, text) in enumerate(turns):
+            t0 = time.perf_counter()
+            emb = embed_fn(text) if embed_fn is not None else None
+            store.add_atom(
+                MemoryAtom(
+                    entity="turn",
+                    relation=f"t{idx}",
+                    value=text,
+                    t_valid=ts,
+                    source_turn_id=dia_id,
+                ),
+                embedding=emb,
+            )
+            ingest_lats.append((time.perf_counter() - t0) * 1000.0)
+
+        for qa in conv_obj.get("qa", []):
+            q = str(qa.get("question", ""))
+            gold = str(qa.get("answer", qa.get("adversarial_answer", "")))
+            cat = str(qa.get("category", "unknown"))
+            gold_ev = parse_evidence_ids(qa.get("evidence"))
+
+            t0 = time.perf_counter()
+            q_emb = embed_fn(q) if embed_fn is not None else None
+            retrieved_atoms = store.retrieve(
+                query=q, query_embedding=q_emb, top_k=max(top_k, 10), include_superseded=True
+            )
+            mems = [
+                f"[ACTIVE since {a.t_valid}] {a.entity} | {a.relation} | {a.value}"
+                for a in retrieved_atoms[:top_k]
+            ]
+            query_lats.append((time.perf_counter() - t0) * 1000.0)
+
+            retrieved_tokens.append(sum(len(m.split()) for m in mems))
+            ret_ids = [a.source_turn_id for a in retrieved_atoms if a.source_turn_id]
+            if gold_ev:
+                r1s.append(recall_at_k(ret_ids, gold_ev, 1))
+                r5s.append(recall_at_k(ret_ids, gold_ev, 5))
+                r8s.append(recall_at_k(ret_ids, gold_ev, 8))
+                r10s.append(recall_at_k(ret_ids, gold_ev, 10))
+                p5s.append(precision_at_k(ret_ids, gold_ev, 5))
+                mrrs.append(reciprocal_rank(ret_ids, gold_ev))
+                maps.append(average_precision(ret_ids, gold_ev))
+                ndcg10s.append(ndcg_at_k(ret_ids, gold_ev, 10))
+            if qa.get("answer") is not None:
+                ans_sub_ems.append(substring_em(" ".join(mems), str(qa["answer"])))
+
+            if answerer is not None:
+                pred = answerer.answer(q, mems)
+                f1 = token_f1(pred, gold)
+                f1s.append(f1)
+                ems.append(exact_match(pred, gold))
+                sub_ems.append(substring_em(pred, gold))
+                cat_f1[cat].append(f1)
+        store.close()
+
+    res: dict[str, Any] = {
+        "baseline": "B0_bm25_only" if embed_fn is None else "B0_raw_turn_hybrid",
+        "num_questions": len(r1s),
+        "recall_at_1": float(np.mean(r1s)) if r1s else 0.0,
