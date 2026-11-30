@@ -166,3 +166,7 @@ def main() -> None:
         for p in pairs:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
     print(f"[generate_vodpo_pairs] Emitted {len(pairs)} VO-DPO pairs -> {out}")
+
+
+if __name__ == "__main__":
+    main()
