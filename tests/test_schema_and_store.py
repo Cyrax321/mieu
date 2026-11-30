@@ -130,3 +130,36 @@ def test_bitemporal_historical_query():
 
     results = store.query_memory("Where did I live before Seattle?", query_embedding=emb_live, top_k=8)
     joined = "\n".join(results)
+    assert "[ACTIVE since 2025-05-01] user | lives_in | Seattle" in joined
+    assert "[SUPERSEDED 2025-01-01 to 2025-02-01] user | lives_in | Austin" in joined
+
+    lex_hits = store.retrieve("Where did I live before Seattle?", query_embedding=None, top_k=8, include_superseded=True)
+    assert any(a.relation == "lives_in" and a.value == "Austin" for a in lex_hits)
+    assert any(a.relation == "lives_in" and a.value == "Seattle" for a in lex_hits)
+    store.close()
+
+
+def test_fts5_punctuation_sanitization():
+    store = SQLiteMemoryStore(":memory:", vector_dim=4)
+    store.add_atom(
+        MemoryAtom(
+            entity="user",
+            relation="lives_in",
+            value="Seattle",
+            t_valid="2025-01-01",
+            episodic_summary="Moved to Seattle for work.",
+        )
+    )
+    hits = store.retrieve('?"\':-*()^ AND OR NOT NEAR Seattle?', top_k=5, include_superseded=True)
+    assert len(hits) == 1
+    assert hits[0].value == "Seattle"
+    hits_empty = store.retrieve('?"\':-*()^ AND OR NOT', top_k=5)
+    assert isinstance(hits_empty, list)
+    store.close()
+
+
+def test_state_conditioned_gate_skips_redundant_fact():
+    class _StubGate:
+        def score_turn(self, gate_input: str):
+            return 0.90, np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
