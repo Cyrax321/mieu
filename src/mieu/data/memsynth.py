@@ -202,3 +202,54 @@ def generate_memsynth_dataset(
         if not validate_temporal_consistency(existing, batch9, ts9):
             chosen_json = batch9.to_json()
             parse_memory_operations(chosen_json)
+            sft_records.append(
+                _make_sft_record(
+                    conv_id, 9, ts9, t9, cands9, chosen_json,
+                    salience_label=1, state_change_label=1, skip_type=None,
+                    has_conflict=True, state_features=[0.85, 0.90, 0.40], prev_turns=history[-2:],
+                )
+            )
+            rejected_batch = MemoryOperationBatch(
+                operations=[
+                    MemoryOperation(op="ADD", entity="user", relation="lives_in", value=city2, t_valid=resolved9)
+                ]
+            )
+            dpo_records.append(
+                {
+                    "conv_id": conv_id,
+                    "timestamp": ts9,
+                    "turn_text": t9,
+                    "candidates": [a.to_dict() for a in cands9],
+                    "chosen": chosen_json,
+                    "rejected": rejected_batch.to_json(),
+                }
+            )
+            existing[city_atom_id].t_invalid = resolved9
+            existing[f"{conv_id}_c0"] = MemoryAtom(
+                atom_id=f"{conv_id}_c0", entity="user", relation="lives_in", value=city2, t_valid=resolved9
+            )
+            history.append(t9)
+            stats.total_turns += 1
+            stats.write_turns += 1
+            stats.update_ops += 1
+            stats.dpo_pairs += 1
+        else:
+            stats.rejected_by_verifier += 1
+
+        # Turn 10 (redundant NOOP restating city2), Turn 11 (chitchat NOOP)
+        emit_redundant_noop(10, "2025-05-02", f"Yeah, living in {city2} has been great so far.")
+        emit_chitchat_noop(11, "2025-05-20", rng.choice(_NOOP_TURNS))
+
+        # Turn 12 (Even convs: Soft DELETE with relative date "last week"; Odd convs: chitchat NOOP)
+        if conv_idx % 2 == 0:
+            ts12 = "2025-06-01"
+            resolved12 = _resolve_relative_date(ts12, -7)
+            t12 = f"I stopped following the {diet} diet last week."
+            diet_id = next(
+                aid for aid, a in existing.items() if a.relation == "diet" and a.t_invalid is None
+            )
+            ops12 = [MemoryOperation(op="DELETE", target_id=diet_id, t_valid=resolved12, t_invalid=resolved12)]
+            batch12 = MemoryOperationBatch(operations=ops12)
+            cands12 = list(existing.values())[:5]
+            if not validate_temporal_consistency(existing, batch12, ts12):
+                sft_records.append(
