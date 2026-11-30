@@ -38,3 +38,23 @@ def run_contradiction_chain_test(pipeline: MemLitePipeline | None = None) -> dic
                     MemoryOperation(
                         op="UPDATE",
                         target_id=prev_id,
+                        entity="user",
+                        relation="lives_in",
+                        value=city,
+                        t_valid=ts,
+                    )
+                ]
+            )
+        created = store.apply_operations(batch, turn_id=f"chain_{idx}")
+        prev_id = created[0]
+
+    active = store.list_atoms(active_only=True)
+    as_of_feb = store.query_as_of("2025-02-15")
+    all_atoms = store.list_atoms(active_only=False)
+
+    return {
+        "only_one_active": len(active) == 1 and active[0].value == "Boston",
+        "historical_feb_resolves_seattle": len(as_of_feb) == 1 and as_of_feb[0].value == "Seattle",
+        "total_history_preserved": len(all_atoms) == 5,
+    }
+
