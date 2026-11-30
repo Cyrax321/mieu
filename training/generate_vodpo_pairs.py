@@ -54,3 +54,31 @@ def classify_vodpo_candidate(
                 o.op,
                 o.target_id,
                 o.entity.lower(),
+                o.relation.lower(),
+                o.value.lower(),
+                o.t_valid,
+            )
+            for o in batch.operations
+        ]
+
+    if _sig(cand_batch) != _sig(gold_batch):
+        if any(o.op == "UPDATE" for o in cand_batch.operations) and any(
+            o.op == "UPDATE" for o in gold_batch.operations
+        ):
+            return False, "wrong_target_id"
+        return False, "missing_update"
+
+    return True, None
+
+
+def build_vodpo_pair(
+    rec: dict[str, Any],
+    candidates_raw: list[str],
+) -> dict[str, Any] | None:
+    """Select the worst on-policy error as rejected and gold_json as chosen."""
+    existing = {
+        (c.get("atom_id") or f"c_{i}"): MemoryAtom(**c)
+        for i, c in enumerate(rec.get("candidates", []))
+    }
+    gold_json = rec["target_json"]
+    ts = rec["timestamp"]
