@@ -1,0 +1,18 @@
+{
+  "contradiction_chain": {
+    "only_one_active": true,
+    "historical_feb_resolves_seattle": true,
+    "total_history_preserved": true
+  },
+  "latency_sanity": {
+    "p50_ms": 12.0,
+    "p95_ms": 13.8,
+    "mean_ms": 12.0
+  },
+  "token_f1_sanity": 1.0,
+  "val_metrics": {
+    "num_examples": 91.0,
+    "schema_validity": 1.0,
+    "audn_macro_f1": 1.0
+  }
+}
