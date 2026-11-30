@@ -343,3 +343,72 @@ def main() -> None:
 
             scaler.scale(loss).backward()
             if (step + 1) % grad_accum == 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg["max_grad_norm"])
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad()
+                scheduler.step()
+                global_step += 1
+
+                if global_step % 50 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                    vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
+                    elapsed = time.perf_counter() - t_start
+                    row = {
+                        "epoch": epoch,
+                        "step": global_step,
+                        "loss": round(float(loss.item() * grad_accum), 4),
+                        "lr": round(float(scheduler.get_last_lr()[0]), 8),
+                        "vram_mb": round(vram_mb, 1),
+                        "elapsed_s": round(elapsed, 1),
+                    }
+                    history.append(row)
+                    print(f"[MIEU-M1-Nano Phase A] {row}")
+
+                if global_step % train_cfg.get("save_steps", 250) == 0:
+                    ckpt_dir = out_dir / "latest"
+                    ckpt_dir.mkdir(parents=True, exist_ok=True)
+                    torch.save(
+                        {
+                            "model": model.state_dict(),
+                            "optimizer": optimizer.state_dict(),
+                            "scheduler": scheduler.state_dict(),
+                            "scaler": scaler.state_dict(),
+                            "epoch": epoch,
+                            "global_step": global_step,
+                        },
+                        ckpt_dir / "trainer_state.pt",
+                    )
+
+                if args.max_steps > 0 and global_step >= args.max_steps:
+                    break
+        if args.max_steps > 0 and global_step >= args.max_steps:
+            break
+
+    print("[MIEU-M1-Nano Phase B] Extracting real encoder features & training state_gate_head...")
+    tr_x, _, tr_sg_y = extract_phase_b_features(
+        model, train_records, tokenizer, device, gate_cfg["max_seq_length"]
+    )
+    va_x, va_sal_y, va_sg_y = extract_phase_b_features(
+        model, val_records, tokenizer, device, gate_cfg["max_seq_length"]
+    )
+    sal_tau, sg_tau, metrics = train_phase_b_state_gate(
+        model, tr_x, tr_sg_y, va_x, va_sg_y, va_sal_y, device,
+        focal_alpha=gate_cfg["focal_alpha"], focal_gamma=gate_cfg["focal_gamma"],
+    )
+    metrics["train_duration_s"] = round(time.perf_counter() - t_start, 2)
+    print(f"[MIEU-M1-Nano Phase B Eval] {metrics}")
+
+    model.config.salience_threshold = sal_tau
+    model.config.calibrated_threshold = sg_tau
+    for sub in ("best", "final"):
+        model.save_pretrained(out_dir / sub)
+        tokenizer.save_pretrained(out_dir / sub)
+        (out_dir / sub / "metrics.json").write_text(json.dumps(metrics, indent=2))
+
+    if history:
+        with (out_dir / "training_history.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
+            writer.writeheader()
+            writer.writerows(history)
+    (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
