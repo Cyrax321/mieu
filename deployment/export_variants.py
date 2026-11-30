@@ -76,3 +76,29 @@ def export_mieu_m1_mini_variants(
     fp16_dir = out_root / "fp16"
     gguf_dir = out_root / "gguf"
     fp32_dir.mkdir(parents=True, exist_ok=True)
+    fp16_dir.mkdir(parents=True, exist_ok=True)
+    gguf_dir.mkdir(parents=True, exist_ok=True)
+
+    if (ckpt / "adapter_config.json").exists():
+        from peft import AutoPeftModelForCausalLM
+
+        base_model = AutoPeftModelForCausalLM.from_pretrained(str(ckpt), torch_dtype=torch.float16).merge_and_unload()
+    else:
+        base_model = AutoModelForCausalLM.from_pretrained(str(ckpt), torch_dtype=torch.float16)
+
+    tok = AutoTokenizer.from_pretrained(str(ckpt))
+    base_model.save_pretrained(str(out_root))
+    tok.save_pretrained(str(out_root))
+    base_model.save_pretrained(str(fp16_dir))
+    tok.save_pretrained(str(fp16_dir))
+    base_model.float().save_pretrained(str(fp32_dir))
+    tok.save_pretrained(str(fp32_dir))
+
+    gguf_status: dict[str, Any] = {"exported": False, "files": [], "error": None}
+    llama_dir = Path(llama_cpp_dir)
+    convert_script = llama_dir / "convert_hf_to_gguf.py"
+    quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
+
+    if not convert_script.exists():
+        gguf_status["error"] = (
+            f"llama.cpp conversion script not found at {convert_script}. "
