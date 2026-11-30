@@ -123,3 +123,28 @@ def publish_mieu_to_hf(
         for extra in ("evaluation", "experiments", "logs"):
             if Path(extra).exists():
                 upload_folder_with_retry(api, Path(extra), repo_id, path_in_repo=extra)
+
+        published.append(f"https://huggingface.co/{repo_id}")
+        print(f"[publish_hf] Published -> https://huggingface.co/{repo_id}")
+
+    return {"status": "published", "repos": published}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Publish MIEU models to Hugging Face Hub")
+    parser.add_argument("--namespace", type=str, required=True, help="HF username or org")
+    parser.add_argument("--release-dir", type=str, default="outputs/mieu_release")
+    parser.add_argument("--token", type=str, default=None, help="HF_TOKEN (or set env HF_TOKEN)")
+    parser.add_argument("--private", action="store_true")
+    args = parser.parse_args()
+
+    res = publish_mieu_to_hf(
+        hf_namespace=args.namespace,
+        release_dir=args.release_dir,
+        token=args.token,
+        private=args.private,
+    )
+    print(json.dumps(res, indent=2))
+
+
+if __name__ == "__main__":
