@@ -48,3 +48,53 @@ def map_msc_rows(rows: list[dict[str, Any]], max_records: int = 8000) -> list[di
                 text = str(utt.get("text", utt) if isinstance(utt, dict) else utt).strip()
                 if not text:
                     continue
+
+                matched_new = next((f for f in new_facts if _token_overlap_ratio(text, f) >= 0.35), None)
+                matched_old = next((f for f in stored_facts if _token_overlap_ratio(text, f) >= 0.45), None)
+
+                if matched_new:
+                    op = MemoryOperation(
+                        op="ADD",
+                        entity="user",
+                        relation="persona_fact",
+                        value=matched_new,
+                        t_valid=ts,
+                        episodic_summary=matched_new,
+                    )
+                    batch = MemoryOperationBatch(operations=[op])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
+                            "turn_text": text[:512],
+                            "prev_turns": history[-2:],
+                            "candidates": existing_atoms[:5],
+                            "target_json": batch.to_json(),
+                            "is_write": 1,
+                            "salience_label": 1,
+                            "state_change_label": 1,
+                            "skip_type": None,
+                            "has_conflict": 0,
+                            "source": "msc",
+                        }
+                    )
+                    stored_facts.append(matched_new)
+                    new_facts.remove(matched_new)
+                    existing_atoms.append(
+                        MemoryAtom(
+                            atom_id=f"{conv_id}_s{s_idx}_t{t_idx}",
+                            entity="user",
+                            relation="persona_fact",
+                            value=matched_new,
+                            t_valid=ts,
+                            episodic_summary=matched_new,
+                        ).to_dict()
+                    )
+                elif matched_old:
+                    batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+                    records.append(
+                        {
+                            "conv_id": conv_id,
+                            "turn_idx": len(history),
+                            "timestamp": ts,
