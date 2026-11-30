@@ -73,3 +73,28 @@ def upload_folder_with_retry(
             return
         except Exception as exc:
             if attempt == max_retries:
+                raise
+            print(f"[publish_hf] Upload retry {attempt}/{max_retries} for {repo_id}/{path_in_repo}: {exc}")
+            time.sleep(2 ** attempt)
+
+
+def publish_mieu_to_hf(
+    hf_namespace: str,
+    release_dir: str | Path = "outputs/mieu_release",
+    token: str | None = None,
+    private: bool = False,
+) -> dict[str, Any]:
+    """Publish MIEU-M1-Nano and MIEU-M1-Mini artifacts to Hugging Face Hub."""
+    hf_token = token or os.environ.get("HF_TOKEN")
+    if not hf_token:
+        print("[publish_hf] HF_TOKEN not set; skipping Hugging Face Hub upload (dry-run safe).")
+        return {"status": "skipped_no_token", "repos": []}
+
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=hf_token)
+    rel = Path(release_dir)
+    eval_summary = None
+    eval_file = Path("experiments/results/eval_summary.json")
+    if eval_file.exists():
+        eval_summary = json.loads(eval_file.read_text(encoding="utf-8"))
