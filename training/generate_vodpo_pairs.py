@@ -110,3 +110,31 @@ def build_vodpo_pair(
         "conv_id": rec.get("conv_id", "unknown"),
         "timestamp": ts,
         "turn_text": rec["turn_text"],
+        "candidates": rec.get("candidates", []),
+        "chosen": gold_json,
+        "rejected": worst_raw,
+        "error_type": worst_err,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate On-Policy VO-DPO pairs")
+    parser.add_argument("--sft-checkpoint", type=str, required=True)
+    parser.add_argument("--sft-file", type=str, default="data/processed/train_sft.jsonl")
+    parser.add_argument("--output", type=str, default="data/processed/vodpo_pairs.jsonl")
+    parser.add_argument("--max-samples", type=int, default=3000)
+    parser.add_argument("--num-rollouts", type=int, default=4)
+    args = parser.parse_args()
+
+    import torch
+
+    engine = MemCoreEngine(
+        args.sft_checkpoint,
+        MemCoreConfig(backbone=args.sft_checkpoint, max_new_tokens=320, temperature=0.7),
+    )
+    records = load_jsonl(args.sft_file)[: args.max_samples]
+    pairs: list[dict[str, Any]] = []
+
+    for rec in records:
+        cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
+        prompt = engine._render_prompt(rec["turn_text"], rec["timestamp"], cands)
