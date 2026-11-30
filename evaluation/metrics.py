@@ -98,3 +98,16 @@ def audn_macro_f1(pred_ops: Sequence[str], gold_ops: Sequence[str]) -> float:
             continue
         prec = tp / max(1, tp + fp)
         rec = tp / max(1, tp + fn)
+        f1s.append(2 * prec * rec / max(1e-9, prec + rec))
+    return sum(f1s) / max(1, len(f1s))
+
+
+def latency_percentiles(latencies_ms: Sequence[float]) -> dict[str, float]:
+    if not latencies_ms:
+        return {"p50_ms": 0.0, "p95_ms": 0.0, "mean_ms": 0.0}
+    arr = np.asarray(latencies_ms, dtype=np.float64)
+    return {
+        "p50_ms": float(np.percentile(arr, 50)),
+        "p95_ms": float(np.percentile(arr, 95)),
+        "mean_ms": float(np.mean(arr)),
+    }
