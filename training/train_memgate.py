@@ -67,3 +67,72 @@ def precompute_teacher_cls(
 ) -> torch.Tensor:
     """Precompute frozen pretrained 768-d CLS embeddings indexed by dataset row."""
     model.eval()
+    n_samples = len(loader.dataset)
+    hidden_size = model.config.hidden_size
+    teacher_cls = torch.zeros((n_samples, hidden_size), dtype=torch.float16)
+    for batch in loader:
+        cls_emb = model.encode_pooled(
+            batch["input_ids"].to(device, non_blocking=True),
+            batch["attention_mask"].to(device, non_blocking=True),
+        )
+        teacher_cls[batch["indices"]] = cls_emb.half().cpu()
+    model.train()
+    return teacher_cls
+
+
+@torch.inference_mode()
+def extract_phase_b_features(
+    model: MemGateModel,
+    records: list[dict[str, Any]],
+    tokenizer: Any,
+    device: str,
+    max_length: int = 1024,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Extract REAL [salience_logit, max_dense_sim, max_conflict_prob, sim_gap] from Phase-A model."""
+    model.eval()
+    feats: list[list[float]] = []
+    sal_labels: list[float] = []
+    sg_labels: list[float] = []
+
+    for rec in records:
+        turn_str = format_gate_input(
+            rec["turn_text"], rec.get("timestamp", ""), prev_turns=rec.get("prev_turns")
+        )
+        enc = tokenizer(
+            [turn_str], padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+        )
+        out = model(
+            input_ids=enc["input_ids"].to(device),
+            attention_mask=enc["attention_mask"].to(device),
+        )
+        sal_logit = float(out["salience_logit"][0].item())
+        turn_emb = out["embedding"][0]
+
+        cands = rec.get("candidates", [])
+        if cands:
+            cand_texts = [
+                f"{c.get('entity', '')} | {c.get('relation', '')} | {c.get('value', '')}"
+                for c in cands[:5]
+            ]
+            c_enc = tokenizer(
+                cand_texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+            )
+            c_out = model(
+                input_ids=c_enc["input_ids"].to(device),
+                attention_mask=c_enc["attention_mask"].to(device),
+            )
+            sims = torch.matmul(c_out["embedding"], turn_emb).cpu().tolist()
+            sims_sorted = sorted(sims, reverse=True)
+            max_sim = float(sims_sorted[0])
+            sim_gap = float(sims_sorted[0] - sims_sorted[1]) if len(sims_sorted) > 1 else max_sim
+
+            pair_texts = [f"Turn: {turn_str} [SEP] Candidate: {ct}" for ct in cand_texts]
+            p_enc = tokenizer(
+                pair_texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+            )
+            p_pooled = model.encode_pooled(
+                p_enc["input_ids"].to(device), p_enc["attention_mask"].to(device)
+            )
+            conf_probs = torch.sigmoid(model.conflict_head(p_pooled).squeeze(-1)).cpu().tolist()
+            max_conf = float(max(conf_probs))
+        else:
