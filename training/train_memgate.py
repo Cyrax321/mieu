@@ -136,3 +136,72 @@ def extract_phase_b_features(
             conf_probs = torch.sigmoid(model.conflict_head(p_pooled).squeeze(-1)).cpu().tolist()
             max_conf = float(max(conf_probs))
         else:
+            max_sim = 0.0
+            sim_gap = 0.0
+            max_conf = 0.0
+
+        feats.append([sal_logit, max_sim, max_conf, sim_gap])
+        sal_labels.append(float(rec.get("salience_label", rec["is_write"])))
+        sg_labels.append(float(rec.get("state_change_label", rec["is_write"])))
+
+    return (
+        torch.tensor(feats, dtype=torch.float32),
+        torch.tensor(sal_labels, dtype=torch.float32),
+        torch.tensor(sg_labels, dtype=torch.float32),
+    )
+
+
+def train_phase_b_state_gate(
+    model: MemGateModel,
+    train_feats: torch.Tensor,
+    train_labels: torch.Tensor,
+    val_feats: torch.Tensor,
+    val_labels: torch.Tensor,
+    val_sal_labels: torch.Tensor,
+    device: str,
+    focal_alpha: float = 0.65,
+    focal_gamma: float = 2.0,
+    epochs: int = 15,
+    lr: float = 1e-2,
+) -> tuple[float, float, dict[str, float]]:
+    """Freeze Phase-A parameters and train only state_gate_head on real extracted features."""
+    for name, p in model.named_parameters():
+        p.requires_grad_(name.startswith("state_gate_head"))
+
+    model.state_gate_head.train()
+    opt = torch.optim.AdamW(model.state_gate_head.parameters(), lr=lr, weight_decay=1e-4)
+    loss_fn = AsymmetricFocalLoss(alpha=focal_alpha, gamma=focal_gamma)
+    ds = TensorDataset(train_feats, train_labels)
+    loader = DataLoader(ds, batch_size=min(256, max(1, len(ds))), shuffle=True)
+
+    for _ in range(epochs):
+        for bx, by in loader:
+            bx, by = bx.to(device), by.to(device)
+            opt.zero_grad()
+            logits = model.forward_state_gate(bx)
+            loss = loss_fn(logits, by)
+            loss.backward()
+            opt.step()
+
+    model.eval()
+    with torch.inference_mode():
+        val_sal_probs = torch.sigmoid(val_feats[:, 0]).numpy()
+        val_sg_probs = torch.sigmoid(model.forward_state_gate(val_feats.to(device))).cpu().numpy()
+
+    sal_tau, sal_m = calibrate_admission_threshold(
+        val_sal_probs, val_sal_labels.numpy(), target_recall=0.97
+    )
+    sg_tau, sg_m = calibrate_admission_threshold(
+        val_sg_probs, val_labels.numpy(), target_recall=0.97
+    )
+    metrics = {
+        "salience_threshold": sal_tau,
+        "salience_skip_rate": sal_m["skip_rate"],
+        "calibrated_threshold": sg_tau,
+        "state_gate_recall": sg_m["recall"],
+        "state_gate_precision": sg_m["precision"],
+        "state_gate_skip_rate": sg_m["skip_rate"],
+    }
+    return sal_tau, sg_tau, metrics
+
+
