@@ -31,3 +31,36 @@ def test_parse_valid_operations_and_strip_think_tags():
     assert op.value == "Seattle"
     assert op.t_valid == "2025-03-01"
 
+
+def test_parse_rejects_malformed_and_invalid_op():
+    with pytest.raises(ValueError, match="Malformed JSON"):
+        parse_memory_operations("{not json")
+    with pytest.raises(ValueError, match="Invalid op"):
+        parse_memory_operations('[{"op": "MERGE"}]')
+    with pytest.raises(ValueError, match="requires non-empty target_id"):
+        parse_memory_operations('[{"op": "UPDATE", "entity": "user", "relation": "r", "value": "v", "t_valid": "2025-01-01"}]')
+
+
+def test_temporal_consistency_catches_duplicate_and_backwards_update():
+    existing = {
+        "m1": MemoryAtom(atom_id="m1", entity="user", relation="lives_in", value="Austin", t_valid="2025-02-01")
+    }
+    dup_batch = MemoryOperationBatch(
+        operations=[MemoryOperation(op="ADD", entity="user", relation="lives_in", value="Austin", t_valid="2025-02-10")]
+    )
+    errs = validate_temporal_consistency(existing, dup_batch, "2025-02-10")
+    assert any("duplicates active triple" in e for e in errs)
+
+    backwards_batch = MemoryOperationBatch(
+        operations=[
+            MemoryOperation(op="UPDATE", target_id="m1", entity="user", relation="lives_in", value="Denver", t_valid="2025-01-01")
+        ]
+    )
+    errs2 = validate_temporal_consistency(existing, backwards_batch, "2025-02-10")
+    assert any("precedes target t_valid" in e for e in errs2)
+
+
+def test_sqlite_store_hybrid_retrieval_and_soft_invalidation():
+    store = SQLiteMemoryStore(":memory:", vector_dim=4)
+    emb1 = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    emb2 = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
