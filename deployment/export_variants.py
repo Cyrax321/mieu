@@ -128,3 +128,29 @@ def export_mieu_m1_mini_variants(
         "fp16_dir": str(fp16_dir),
         "gguf_dir": str(gguf_dir),
         "gguf_status": gguf_status,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export all MIEU deployment variants")
+    parser.add_argument("--nano-checkpoint", type=str, default="checkpoints/memgate-149m/best")
+    parser.add_argument("--mini-checkpoint", type=str, default="checkpoints/memcore-600m-dpo/final")
+    parser.add_argument("--output-dir", type=str, default="outputs/mieu_release")
+    parser.add_argument("--llama-cpp-dir", type=str, default="./llama.cpp")
+    args = parser.parse_args()
+
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, Any] = {}
+
+    if Path(args.nano_checkpoint).exists():
+        manifest["MIEU-M1-Nano"] = export_mieu_m1_nano_variants(args.nano_checkpoint, out / "MIEU-M1-Nano")
+    if Path(args.mini_checkpoint).exists():
+        manifest["MIEU-M1-Mini"] = export_mieu_m1_mini_variants(
+            args.mini_checkpoint, out / "MIEU-M1-Mini", args.llama_cpp_dir
+        )
+
+    if Path("LICENSE").exists():
+        shutil.copy2("LICENSE", out / "LICENSE")
+
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
