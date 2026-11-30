@@ -137,6 +137,9 @@ def main() -> None:
         tokenizer.pad_token = tokenizer.eos_token
 
     model, ref_model = load_dpo_model_and_ref(args.sft_checkpoint, dpo_cfg, dtype, device)
+    if hw_cfg.get("gradient_checkpointing", False) and hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable()
+        model.config.use_cache = False
 
     records = load_jsonl(args.dpo_file)
     optimizer = torch.optim.AdamW(
