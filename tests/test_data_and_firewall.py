@@ -73,3 +73,28 @@ def test_vodpo_pair_scorer_and_error_tagger():
         "turn_text": "I moved to Seattle yesterday.",
         "candidates": [existing["c_0"]],
         "target_json": '[{"op": "UPDATE", "target_id": "c_0", "entity": "user", "relation": "lives_in", "value": "Seattle", "t_valid": "2025-04-17"}]',
+    }
+    bad_json = "{not valid json"
+    dup_add = '[{"op": "ADD", "entity": "user", "relation": "lives_in", "value": "Seattle", "t_valid": "2025-04-17"}]'
+    wrong_id = '[{"op": "UPDATE", "target_id": "unknown_id", "entity": "user", "relation": "lives_in", "value": "Seattle", "t_valid": "2025-04-17"}]'
+    halluc_del = '[{"op": "DELETE", "target_id": "c_0", "t_valid": "2025-04-17", "t_invalid": "2025-04-17"}]'
+
+    ex_atoms = {"c_0": MemoryAtom(**existing["c_0"])}
+    assert classify_vodpo_candidate(rec["target_json"], ex_atoms, rec["timestamp"], rec["target_json"]) == (True, None)
+    assert classify_vodpo_candidate(bad_json, ex_atoms, rec["timestamp"], rec["target_json"]) == (False, "json_invalid")
+    assert classify_vodpo_candidate(dup_add, ex_atoms, rec["timestamp"], rec["target_json"]) == (False, "duplicate_add")
+    assert classify_vodpo_candidate(wrong_id, ex_atoms, rec["timestamp"], rec["target_json"]) == (False, "wrong_target_id")
+    assert classify_vodpo_candidate(halluc_del, ex_atoms, rec["timestamp"], rec["target_json"]) == (False, "hallucinated_delete")
+
+    pair = build_vodpo_pair(rec, [dup_add, bad_json])
+    assert pair is not None
+    assert pair["error_type"] == "json_invalid"
+    assert pair["chosen"] == rec["target_json"]
+    assert pair["rejected"] == bad_json
+
+
+def test_memsynth_redundant_fact_distribution():
+    sft_recs, _, stats = generate_memsynth_dataset(num_conversations=100, seed=42)
+    write_ratio = stats.write_turns / stats.total_turns
+    chitchat_ratio = stats.noop_chitchat_turns / stats.total_turns
+    redundant_ratio = stats.noop_redundant_turns / stats.total_turns
