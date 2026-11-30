@@ -1,0 +1,22 @@
+{
+  "dataset": "locomo",
+  "retrieval_only": true,
+  "b0": {
+    "baseline": "B0_raw_turn_hybrid",
+    "num_questions": 1982,
+    "evidence_recall_at_k": 0.28456104944500504,
+    "all_evidence_recall_at_k": 0.239656912209889,
+    "answer_substring_em": 0.14785992217898833,
+    "avg_retrieved_tokens": 358.3640483383686,
+    "ingest_latency": {
+      "p50_ms": 0.049208058044314384,
+      "p95_ms": 0.14432774623855946,
+      "mean_ms": 0.06255762965381348
+    },
+    "query_latency": {
+      "p50_ms": 1.8895625253207982,
+      "p95_ms": 2.325771260075271,
+      "mean_ms": 1.8638578063713656
+    }
+  }
+}
