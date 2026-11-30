@@ -253,3 +253,54 @@ def generate_memsynth_dataset(
             cands12 = list(existing.values())[:5]
             if not validate_temporal_consistency(existing, batch12, ts12):
                 sft_records.append(
+                    _make_sft_record(
+                        conv_id, 12, ts12, t12, cands12, batch12.to_json(),
+                        salience_label=1, state_change_label=1, skip_type=None,
+                        has_conflict=True, state_features=[0.82, 0.85, 0.35], prev_turns=history[-2:],
+                    )
+                )
+                history.append(t12)
+                stats.total_turns += 1
+                stats.write_turns += 1
+                stats.delete_ops += 1
+        else:
+            emit_chitchat_noop(12, "2025-06-01", rng.choice(_NOOP_TURNS))
+
+    if output_dir is not None:
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        with (out / "memsynth_sft.jsonl").open("w", encoding="utf-8") as f:
+            for rec in sft_records:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with (out / "memsynth_dpo.jsonl").open("w", encoding="utf-8") as f:
+            for rec in dpo_records:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    return sft_records, dpo_records, stats
+
+
+def _make_sft_record(
+    conv_id: str,
+    turn_idx: int,
+    timestamp: str,
+    turn_text: str,
+    candidates: list[MemoryAtom],
+    target_json: str,
+    salience_label: int,
+    state_change_label: int,
+    skip_type: str | None,
+    has_conflict: bool = False,
+    state_features: list[float] | None = None,
+    prev_turns: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "conv_id": conv_id,
+        "turn_idx": turn_idx,
+        "timestamp": timestamp,
+        "turn_text": turn_text,
+        "prev_turns": list(prev_turns or []),
+        "candidates": [a.to_dict() for a in candidates],
+        "target_json": target_json,
+        "is_write": int(state_change_label),
+        "salience_label": int(salience_label),
+        "state_change_label": int(state_change_label),
