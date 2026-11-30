@@ -274,3 +274,72 @@ def evaluate_b0_locomo(
         "baseline": "B0_bm25_only" if embed_fn is None else "B0_raw_turn_hybrid",
         "num_questions": len(r1s),
         "recall_at_1": float(np.mean(r1s)) if r1s else 0.0,
+        "recall_at_5": float(np.mean(r5s)) if r5s else 0.0,
+        "recall_at_8": float(np.mean(r8s)) if r8s else 0.0,
+        "recall_at_10": float(np.mean(r10s)) if r10s else 0.0,
+        "precision_at_5": float(np.mean(p5s)) if p5s else 0.0,
+        "mrr": float(np.mean(mrrs)) if mrrs else 0.0,
+        "map": float(np.mean(maps)) if maps else 0.0,
+        "ndcg_at_10": float(np.mean(ndcg10s)) if ndcg10s else 0.0,
+        "answer_substring_em": float(np.mean(ans_sub_ems)) if ans_sub_ems else 0.0,
+        "avg_retrieved_tokens": float(np.mean(retrieved_tokens)) if retrieved_tokens else 0.0,
+        "ingest_latency": latency_percentiles(ingest_lats),
+        "query_latency": latency_percentiles(query_lats),
+    }
+    if answerer is not None and f1s:
+        res["token_f1"] = float(np.mean(f1s))
+        res["exact_match"] = float(np.mean(ems))
+        res["substring_em"] = float(np.mean(sub_ems))
+        res["category_f1"] = {k: float(np.mean(v)) for k, v in sorted(cat_f1.items())}
+    return res
+
+
+def evaluate_b1_locomo(
+    convs: list[dict[str, Any]],
+    embed_fn,
+    vector_dim: int,
+    core_model: str = "Qwen/Qwen3-0.6B",
+    answerer: Answerer | None = None,
+    top_k: int = 8,
+    max_convs: int = 1,
+) -> dict[str, Any]:
+    """Run Baseline B1 (Zero-Shot Qwen3-0.6B in MemLitePipeline, gate bypassed)."""
+    from mieu.memcore import MemCoreConfig, MemCoreEngine
+
+    engine = MemCoreEngine(core_model, MemCoreConfig(backbone=core_model, max_new_tokens=320))
+    valid_json = 0
+    total_turns = 0
+    ingest_lats: list[float] = []
+    query_lats: list[float] = []
+    retrieved_tokens: list[int] = []
+    any_ev_hits: list[float] = []
+
+    for conv_obj in convs[:max_convs]:
+        store = SQLiteMemoryStore(":memory:", vector_dim=vector_dim)
+        pipe = MemLitePipeline(
+            gate=_AlwaysWriteGate(embed_fn),
+            core=engine,
+            store=store,
+            admission_threshold=0.0,
+            use_conflict_reranker=False,
+        )
+        for ts, dia_id, text in _extract_locomo_turns(conv_obj):
+            total_turns += 1
+            t0 = time.perf_counter()
+            try:
+                pipe.ingest_turn(text, ts, turn_id=dia_id)
+                valid_json += 1
+            except ValueError:
+                pass
+            ingest_lats.append((time.perf_counter() - t0) * 1000.0)
+
+        for qa in conv_obj.get("qa", []):
+            q = str(qa.get("question", ""))
+            gold_ev = parse_evidence_ids(qa.get("evidence"))
+            t0 = time.perf_counter()
+            q_emb = embed_fn(q) if embed_fn is not None else None
+            atoms = store.retrieve(q, query_embedding=q_emb, top_k=top_k, include_superseded=True)
+            mems = store.query_memory(q, query_embedding=q_emb, top_k=top_k)
+            query_lats.append((time.perf_counter() - t0) * 1000.0)
+            retrieved_tokens.append(sum(len(m.split()) for m in mems))
+            ret_ids = {a.source_turn_id for a in atoms if a.source_turn_id}
