@@ -154,3 +154,8 @@ def main() -> None:
         shutil.copy2("LICENSE", out / "LICENSE")
 
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    main()
