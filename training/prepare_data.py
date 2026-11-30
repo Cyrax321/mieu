@@ -18,3 +18,23 @@ def main() -> None:
     parser.add_argument("--eval-dir", type=str, default="data/raw")
     parser.add_argument("--include-real-datasets", action="store_true", help="Mix ~40% MSC, ~25% PersonaChat, ~15% Memalpha-full, ~20% MemSynth")
     parser.add_argument("--mock-real-data", action="store_true", help="Offline fixture mode for MSC/PersonaChat")
+    parser.add_argument("--include-memalpha", action="store_true", help="Include YuWangX/Memalpha-full")
+    parser.add_argument("--memalpha-parquet", type=str, default=None)
+    parser.add_argument("--memalpha-max-samples", type=int, default=3000)
+    parser.add_argument("--msc-max-samples", type=int, default=8000)
+    parser.add_argument("--pc-max-samples", type=int, default=5000)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    firewall = ContaminationFirewall(ngram_size=13)
+    eval_path = Path(args.eval_dir)
+    eval_texts: list[str] = []
+    if eval_path.exists():
+        for p in eval_path.glob("*.json*"):
+            try:
+                eval_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                pass
