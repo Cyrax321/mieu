@@ -58,3 +58,23 @@ def main() -> None:
 
     if args.include_real_datasets or args.mock_real_data:
         from mieu.data.real_dialogue_loader import load_real_dialogue_datasets
+
+        msc_recs, pc_recs, real_drops = load_real_dialogue_datasets(
+            msc_max=args.msc_max_samples,
+            pc_max=args.pc_max_samples,
+            firewall=firewall,
+            mock_real_data=args.mock_real_data,
+        )
+        counts["msc"] = len(msc_recs)
+        counts["personachat"] = len(pc_recs)
+        drops["msc_dropped"] = real_drops["msc_dropped"]
+        drops["pc_dropped"] = real_drops["pc_dropped"]
+        all_sft.extend(msc_recs)
+        all_sft.extend(pc_recs)
+
+    if args.include_memalpha or (args.include_real_datasets and not args.mock_real_data):
+        from mieu.data.memalpha_loader import load_memalpha_sft
+
+        ma_recs, rem_ma = load_memalpha_sft(
+            max_samples=args.memalpha_max_samples,
+            parquet_path=args.memalpha_parquet,
