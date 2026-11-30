@@ -1,0 +1,20 @@
+{
+  "dataset": "locomo",
+  "retrieval_only": true,
+  "b0": {
+    "baseline": "B0_raw_turn_hybrid",
+    "num_questions": 1986,
+    "retrieval_recall_at_k": 0.08962739174219536,
+    "avg_retrieved_tokens": 287.19889224572006,
+    "ingest_latency": {
+      "p50_ms": 0.04445802187547088,
+      "p95_ms": 0.131704838713631,
+      "mean_ms": 0.05605249293671021
+    },
+    "query_latency": {
+      "p50_ms": 1.9777290290221572,
+      "p95_ms": 2.5817702698986977,
+      "mean_ms": 2.1062423728902573
+    }
+  }
+}
