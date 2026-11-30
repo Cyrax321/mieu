@@ -163,3 +163,36 @@ def test_state_conditioned_gate_skips_redundant_fact():
         def score_turn(self, gate_input: str):
             return 0.90, np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
 
+        def score_conflict(self, gate_input: str, cand_text: str):
+            return 0.05
+
+        def score_state_change(self, z):
+            return 0.12
+
+    class _StubCore:
+        def consolidate(self, *args, **kwargs):
+            raise AssertionError("MemCore should NOT be called on redundant_fact NOOP!")
+
+    pipe = MemLitePipeline(
+        gate=_StubGate(),
+        core=_StubCore(),
+        admission_threshold=0.50,
+        salience_threshold=0.50,
+        use_state_conditioned_gate=True,
+    )
+    pipe.store.add_atom(
+        MemoryAtom(entity="user", relation="lives_in", value="Seattle", t_valid="2025-01-01"),
+        embedding=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+    )
+    res = pipe.ingest_turn("Yeah, living in Seattle is great", "2025-03-01")
+    assert res.skipped_by_gate is True
+    assert res.skip_reason == "redundant_fact"
+    assert res.core_ms == 0.0
+    assert pipe.skipped_redundant_fact == 1
+
+
+def test_retrieval_ranking_metrics():
+    ret = ["d2", "d1", "d3", "d4"]
+    gold = {"d1", "d4"}
+    assert recall_at_k(ret, gold, 1) == 0.0
+    assert recall_at_k(ret, gold, 2) == 1.0
