@@ -274,3 +274,72 @@ def main() -> None:
         infonce_temp=gate_cfg["infonce_temperature"],
         w_admission=train_cfg["loss_weights"]["admission_focal"],
         w_state_gate=0.0,
+        w_conflict=train_cfg["loss_weights"]["conflict_bce"],
+        w_retrieval=train_cfg["loss_weights"]["retrieval_infonce"],
+        anchor_weight=anchor_weight,
+    )
+
+    optimizer = torch.optim.AdamW(
+        [p for n, p in model.named_parameters() if not n.startswith("state_gate_head")],
+        lr=train_cfg["learning_rate"],
+        weight_decay=train_cfg["weight_decay"],
+    )
+    grad_accum = train_cfg["gradient_accumulation_steps"]
+    total_steps = max(1, (len(train_loader) // grad_accum) * train_cfg["epochs"])
+    if args.max_steps > 0:
+        total_steps = min(total_steps, args.max_steps)
+    scheduler = get_cosine_schedule_with_warmup(
+        optimizer, int(total_steps * train_cfg["warmup_ratio"]), total_steps
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+
+    out_dir = Path(train_cfg["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    start_epoch = 0
+    global_step = 0
+
+    if args.resume_from_checkpoint and (Path(args.resume_from_checkpoint) / "trainer_state.pt").exists():
+        state = torch.load(Path(args.resume_from_checkpoint) / "trainer_state.pt", map_location=device)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        start_epoch = state["epoch"]
+        global_step = state["global_step"]
+        print(f"[MIEU-M1-Nano] Resumed from {args.resume_from_checkpoint} at epoch={start_epoch}, step={global_step}")
+
+    history: list[dict[str, Any]] = []
+    t_start = time.perf_counter()
+    model.train()
+
+    for epoch in range(start_epoch, train_cfg["epochs"]):
+        optimizer.zero_grad()
+        for step, batch in enumerate(train_loader):
+            t_cls = (
+                teacher_cls_tensor[batch["indices"]].to(device, dtype=torch.float32, non_blocking=True)
+                if teacher_cls_tensor is not None
+                else None
+            )
+            with torch.amp.autocast(
+                "cuda",
+                enabled=(use_fp16 or use_bf16),
+                dtype=(torch.float16 if use_fp16 else torch.bfloat16),
+            ):
+                out = model(
+                    input_ids=batch["input_ids"].to(device, non_blocking=True),
+                    attention_mask=batch["attention_mask"].to(device, non_blocking=True),
+                    conflict_input_ids=batch["conflict_input_ids"].to(device, non_blocking=True),
+                    conflict_attention_mask=batch["conflict_attention_mask"].to(device, non_blocking=True),
+                )
+                losses = loss_fn(
+                    admission_logits=out["salience_logit"],
+                    admission_targets=batch["salience_label"].to(device, non_blocking=True),
+                    conflict_logits=out["conflict_logit"],
+                    conflict_targets=batch["has_conflict"].to(device, non_blocking=True),
+                    cls_hidden=out["cls_hidden"],
+                    teacher_cls_hidden=t_cls,
+                )
+                loss = losses["total_loss"] / grad_accum
+
+            scaler.scale(loss).backward()
+            if (step + 1) % grad_accum == 0:
