@@ -100,3 +100,37 @@ def test_memgate_cls_pooling_and_conflict_reranker(tmp_path):
             return 0.88 if "Austin" in cand_text else 0.05
 
     class _StubCore:
+        def consolidate(self, turn_text, timestamp, candidates, short_context="", candidate_conflict_probs=None):
+            captured["probs"] = candidate_conflict_probs
+            captured["cands"] = candidates
+            return MemoryOperationBatch(
+                operations=[
+                    MemoryOperation(op="ADD", entity="user", relation="lives_in", value="Seattle", t_valid=timestamp)
+                ]
+            )
+
+    pipe = MemLitePipeline(gate=_StubGate(), core=_StubCore(), use_conflict_reranker=True)
+    pipe.store.add_atom(MemoryAtom(entity="user", relation="lives_in", value="Austin", t_valid="2025-01-01"))
+    pipe.ingest_turn("I moved to Seattle", "2025-05-01")
+    assert captured["probs"] is not None
+    assert abs(captured["probs"][0] - 0.88) < 1e-6
+
+
+def test_dpo_ref_policy_is_sft(monkeypatch, tmp_path):
+    import peft
+    from training.train_memcore_dpo import load_dpo_model_and_ref
+
+    ckpt = tmp_path / "sft_lora"
+    ckpt.mkdir()
+    (ckpt / "adapter_config.json").write_text("{}")
+
+    calls = []
+
+    class _FakeMerged(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = nn.Linear(4, 4)
+
+    class _FakePeftSFT:
+        @classmethod
+        def from_pretrained(cls, path, torch_dtype=None):
