@@ -108,3 +108,25 @@ def export_memgate_to_onnx(
         "conflict_size_mb": conf_target.stat().st_size / (1024 * 1024),
         "state_gate_size_kb": state_path.stat().st_size / 1024.0,
         "prob_max_abs_diff": float(np.max(np.abs(pt_prob - ort_prob))),
+        "conflict_max_abs_diff": float(np.max(np.abs(pt_conf_prob - ort_conf))),
+        "state_max_abs_diff": float(np.max(np.abs(pt_state_prob - ort_state))),
+        "embedding_cosine_sim": float(np.sum(pt_emb_np[0] * ort_emb[0])),
+        "cpu_p50_ms": float(np.percentile(latencies, 50)),
+        "cpu_p95_ms": float(np.percentile(latencies, 95)),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export MIEU-M1-Nano to ONNX INT8")
+    parser.add_argument("--checkpoint", type=str, default="checkpoints/memgate-149m/best")
+    parser.add_argument("--output-dir", type=str, default="outputs/mieu_m1_nano_onnx")
+    parser.add_argument("--no-int8", action="store_true")
+    args = parser.parse_args()
+
+    model = MemGateModel.from_pretrained(args.checkpoint, map_location="cpu")
+    stats = export_memgate_to_onnx(model, args.output_dir, quantize_int8=not args.no_int8)
+    print("[export_onnx] Verification:", stats)
+
+
+if __name__ == "__main__":
+    main()
