@@ -74,3 +74,41 @@ def load_dpo_model_and_ref(
         p.requires_grad_(False)
     return model, ref_model
 
+
+def compute_sequence_logps(
+    model, input_ids: torch.Tensor, labels: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return (summed_target_logps, mean_nll_loss) for a single-sequence batch."""
+    logits = model(input_ids=input_ids).logits[:, :-1, :]
+    shift_labels = labels[:, 1:]
+    loss_mask = shift_labels != -100
+    safe_labels = shift_labels.clamp(min=0)
+    log_probs = F.log_softmax(logits, dim=-1)
+    per_token_logps = torch.gather(log_probs, dim=-1, index=safe_labels.unsqueeze(-1)).squeeze(-1)
+    seq_logps = (per_token_logps * loss_mask).sum(dim=-1)
+    nll = -(per_token_logps * loss_mask).sum() / loss_mask.sum().clamp(min=1)
+    return seq_logps, nll
+
+
+def encode_pair(tokenizer, rec: dict, target_key: str, max_len: int) -> tuple[torch.Tensor, torch.Tensor]:
+    cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
+    p_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands)
+    f_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands, target_json=rec[target_key])
+    try:
+        p_str = tokenizer.apply_chat_template(p_msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        f_str = tokenizer.apply_chat_template(f_msgs, tokenize=False, add_generation_prompt=False, enable_thinking=False)
+    except TypeError:
+        p_str = tokenizer.apply_chat_template(p_msgs, tokenize=False, add_generation_prompt=True)
+        f_str = tokenizer.apply_chat_template(f_msgs, tokenize=False, add_generation_prompt=False)
+    p_ids = tokenizer(p_str, truncation=True, max_length=max_len, add_special_tokens=False)["input_ids"]
+    f_ids = tokenizer(f_str, truncation=True, max_length=max_len, add_special_tokens=False)["input_ids"]
+    labels = list(f_ids)
+    for i in range(min(len(p_ids), len(labels))):
+        labels[i] = -100
+    return (
+        torch.tensor([f_ids], dtype=torch.long),
+        torch.tensor([labels], dtype=torch.long),
+    )
+
+
+def main() -> None:
