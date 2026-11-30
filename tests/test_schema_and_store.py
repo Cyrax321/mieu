@@ -97,3 +97,36 @@ def test_sqlite_store_hybrid_retrieval_and_soft_invalidation():
 
     hits = store.retrieve("Seattle", query_embedding=emb1, top_k=2, active_only=True)
     assert hits[0].value == "Seattle"
+    store.close()
+
+
+def test_five_step_contradiction_chain():
+    res = run_contradiction_chain_test()
+    assert all(res.values()), f"Contradiction chain failed: {res}"
+
+
+def test_bitemporal_historical_query():
+    store = SQLiteMemoryStore(":memory:", vector_dim=4)
+    emb_live = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    cities = [
+        ("2025-01-01", "Austin"),
+        ("2025-02-01", "Denver"),
+        ("2025-03-01", "Chicago"),
+        ("2025-04-01", "Boston"),
+        ("2025-05-01", "Seattle"),
+    ]
+    prev_id = None
+    for idx, (ts, city) in enumerate(cities):
+        op = (
+            MemoryOperation(op="ADD", entity="user", relation="lives_in", value=city, t_valid=ts)
+            if idx == 0
+            else MemoryOperation(
+                op="UPDATE", target_id=prev_id, entity="user", relation="lives_in", value=city, t_valid=ts
+            )
+        )
+        prev_id = store.apply_operations(
+            MemoryOperationBatch(operations=[op]), turn_id=f"t{idx}", embeddings=[emb_live]
+        )[0]
+
+    results = store.query_memory("Where did I live before Seattle?", query_embedding=emb_live, top_k=8)
+    joined = "\n".join(results)
