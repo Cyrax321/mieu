@@ -144,10 +144,18 @@ def main() -> None:
     manifest: dict[str, Any] = {}
 
     if Path(args.nano_checkpoint).exists():
-        manifest["MIEU-M1-Nano"] = export_mieu_m1_nano_variants(args.nano_checkpoint, out / "MIEU-M1-Nano")
+        nano_info = export_mieu_m1_nano_variants(args.nano_checkpoint, out / "MIEU-M1-Nano")
+        manifest["MIEU-M1-Nano"] = nano_info
+        (out / "MIEU-M1-Nano" / "manifest.json").write_text(
+            json.dumps({"MIEU-M1-Nano": nano_info}, indent=2), encoding="utf-8"
+        )
     if Path(args.mini_checkpoint).exists():
-        manifest["MIEU-M1-Mini"] = export_mieu_m1_mini_variants(
+        mini_info = export_mieu_m1_mini_variants(
             args.mini_checkpoint, out / "MIEU-M1-Mini", args.llama_cpp_dir
+        )
+        manifest["MIEU-M1-Mini"] = mini_info
+        (out / "MIEU-M1-Mini" / "manifest.json").write_text(
+            json.dumps({"MIEU-M1-Mini": mini_info}, indent=2), encoding="utf-8"
         )
 
     if Path("LICENSE").exists():
