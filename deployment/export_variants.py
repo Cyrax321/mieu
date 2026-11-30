@@ -24,3 +24,29 @@ def export_mieu_m1_nano_variants(
     fp16_dir = out_root / "fp16"
     onnx_dir = out_root / "onnx-int8"
     fp32_dir.mkdir(parents=True, exist_ok=True)
+    fp16_dir.mkdir(parents=True, exist_ok=True)
+    onnx_dir.mkdir(parents=True, exist_ok=True)
+
+    model = MemGateModel.from_pretrained(checkpoint_dir, map_location="cpu")
+    if hasattr(model.encoder, "save_pretrained"):
+        model.encoder.save_pretrained(str(out_root))
+    for tok_file in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.txt", "merges.txt"):
+        src_tok = Path(checkpoint_dir) / tok_file
+        if src_tok.exists():
+            shutil.copy2(src_tok, out_root / tok_file)
+    model.save_pretrained(out_root)
+    (out_root / "calibrated_thresholds.json").write_text(
+        json.dumps(
+            {
+                "salience_threshold": model.config.salience_threshold,
+                "calibrated_threshold": model.config.calibrated_threshold,
+                "conflict_threshold": model.config.conflict_threshold,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    model.float().save_pretrained(fp32_dir)
+    model.half().save_pretrained(fp16_dir)
+    model.float()
