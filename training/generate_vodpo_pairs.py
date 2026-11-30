@@ -82,3 +82,31 @@ def build_vodpo_pair(
     }
     gold_json = rec["target_json"]
     ts = rec["timestamp"]
+
+    priority = {
+        "json_invalid": 5,
+        "wrong_target_id": 4,
+        "duplicate_add": 3,
+        "hallucinated_delete": 2,
+        "missing_update": 1,
+    }
+    worst_err: str | None = None
+    worst_raw: str | None = None
+    worst_score = -1
+
+    for raw in candidates_raw:
+        ok, err_type = classify_vodpo_candidate(raw, existing, ts, gold_json)
+        if not ok and err_type is not None:
+            sc = priority.get(err_type, 0)
+            if sc > worst_score:
+                worst_score = sc
+                worst_err = err_type
+                worst_raw = raw
+
+    if worst_raw is None:
+        return None
+
+    return {
+        "conv_id": rec.get("conv_id", "unknown"),
+        "timestamp": ts,
+        "turn_text": rec["turn_text"],
