@@ -102,3 +102,29 @@ def export_mieu_m1_mini_variants(
     if not convert_script.exists():
         gguf_status["error"] = (
             f"llama.cpp conversion script not found at {convert_script}. "
+            "Clone llama.cpp and build llama-quantize to enable GGUF export."
+        )
+    else:
+        f16_gguf = gguf_dir / "MIEU-M1-Mini-f16.gguf"
+        subprocess.run(
+            ["python3", str(convert_script), str(fp16_dir), "--outfile", str(f16_gguf), "--outtype", "f16"],
+            check=True,
+        )
+        gguf_status["files"].append(str(f16_gguf))
+        if quant_bin.exists():
+            for qtype in ("Q4_K_M", "Q8_0"):
+                q_out = gguf_dir / f"MIEU-M1-Mini-{qtype}.gguf"
+                subprocess.run([str(quant_bin), str(f16_gguf), str(q_out), qtype], check=True)
+                gguf_status["files"].append(str(q_out))
+            gguf_status["exported"] = True
+        else:
+            gguf_status["error"] = (
+                f"llama-quantize binary missing at {quant_bin}; exported F16 GGUF only."
+            )
+
+    return {
+        "variant": "MIEU-M1-Mini",
+        "fp32_dir": str(fp32_dir),
+        "fp16_dir": str(fp16_dir),
+        "gguf_dir": str(gguf_dir),
+        "gguf_status": gguf_status,
