@@ -38,3 +38,23 @@ def exact_match(prediction: str, ground_truth: str) -> float:
 
 def substring_em(prediction: str, ground_truth: str) -> float:
     return float(normalize_answer(ground_truth) in normalize_answer(prediction))
+
+
+def recall_at_k(retrieved_ids: Sequence[str], gold_ids: set[str], k: int) -> float:
+    if not gold_ids:
+        return 0.0
+    return 1.0 if (set(retrieved_ids[:k]) & gold_ids) else 0.0
+
+
+def precision_at_k(retrieved_ids: Sequence[str], gold_ids: set[str], k: int) -> float:
+    if k <= 0:
+        return 0.0
+    top_k = retrieved_ids[:k]
+    if not top_k:
+        return 0.0
+    return sum(1 for rid in top_k if rid in gold_ids) / len(top_k)
+
+
+def reciprocal_rank(retrieved_ids: Sequence[str], gold_ids: set[str]) -> float:
+    for rank, rid in enumerate(retrieved_ids, start=1):
+        if rid in gold_ids:
