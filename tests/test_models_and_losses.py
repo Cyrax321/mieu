@@ -66,3 +66,37 @@ def test_losses_and_dpo_regularization():
 def test_memgate_cls_pooling_and_conflict_reranker(tmp_path):
     cfg = MemGateConfig(
         backbone="dummy",
+        hidden_size=32,
+        embedding_dim=16,
+        max_seq_length=64,
+        pooling_mode="cls",
+        use_embedding_proj=True,
+        calibrated_threshold=0.42,
+    )
+    enc = _DummyEncoder(vocab_size=128, hidden_size=32)
+    model = MemGateModel(cfg, encoder=enc)
+
+    ids = torch.randint(0, 128, (2, 12))
+    mask = torch.ones((2, 12), dtype=torch.long)
+    out = model(ids, mask, conflict_input_ids=ids, conflict_attention_mask=mask)
+    assert out["admission_logit"].shape == (2,)
+    assert out["embedding"].shape == (2, 16)
+    assert out["conflict_logit"].shape == (2,)
+
+    stats = export_memgate_to_onnx(model, tmp_path / "onnx_out", seq_len=12, quantize_int8=True)
+    assert stats["prob_max_abs_diff"] < 0.05
+    assert stats["conflict_max_abs_diff"] < 0.05
+    assert stats["embedding_cosine_sim"] > 0.95
+
+    captured = {}
+
+    class _StubGate:
+        config = cfg
+
+        def score_turn(self, gate_input: str):
+            return 0.9, np.ones(16, dtype=np.float32)
+
+        def score_conflict(self, gate_input: str, cand_text: str):
+            return 0.88 if "Austin" in cand_text else 0.05
+
+    class _StubCore:
