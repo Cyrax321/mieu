@@ -136,3 +136,72 @@ def parse_evidence_ids(raw_evidence: list[str] | None) -> set[str]:
             if part:
                 ids.add(part)
     return ids
+
+
+class Answerer:
+    """Pluggable frozen answerer LLM (local_hf Qwen3-8B or openai_compat)."""
+
+    def __init__(self, backend: str, model_name: str, api_base: str | None = None) -> None:
+        self.backend = backend
+        self.model_name = model_name
+        if backend == "local_hf":
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_name, torch_dtype=torch.float16, device_map="auto"
+            )
+        elif backend == "openai_compat":
+            from openai import OpenAI
+
+            self.client = OpenAI(base_url=api_base) if api_base else OpenAI()
+        else:
+            raise ValueError(f"Unsupported answerer backend: {backend}")
+
+    def answer(self, question: str, memories: list[str]) -> str:
+        context = "\n".join(f"- {m}" for m in memories)
+        prompt = (
+            "Answer the question concisely using ONLY the retrieved memories below. "
+            "If the memories do not contain the answer, say 'I do not know'.\n\n"
+            f"Memories:\n{context}\n\nQuestion: {question}\nAnswer:"
+        )
+        if self.backend == "local_hf":
+            import torch
+
+            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+            with torch.inference_mode():
+                out = self.model.generate(**inputs, max_new_tokens=128, do_sample=False)
+            return self.tokenizer.decode(out[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True).strip()
+
+        resp = self.client.chat.completions.create(
+            model=self.model_name,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.0,
+            max_tokens=128,
+        )
+        return (resp.choices[0].message.content or "").strip()
+
+
+class _AlwaysWriteGate:
+    """Bypass gate for Baseline B1 (always triggers MemCore)."""
+
+    def __init__(self, embed_fn) -> None:
+        self.embed_fn = embed_fn
+        self.config = None
+
+    def score_turn(self, gate_input: str) -> tuple[float, np.ndarray]:
+        emb = self.embed_fn(gate_input) if self.embed_fn is not None else np.zeros(256, dtype=np.float32)
+        return 1.0, emb
+
+
+def evaluate_b0_locomo(
+    convs: list[dict[str, Any]],
+    embed_fn,
+    vector_dim: int,
+    answerer: Answerer | None = None,
+    top_k: int = 10,
+    max_convs: int = 10,
+) -> dict[str, Any]:
+    """Run Baseline B0 (Raw-Turn Hybrid or BM25-only Retrieval) on LoCoMo."""
+    ingest_lats: list[float] = []
