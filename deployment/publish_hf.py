@@ -98,3 +98,28 @@ def publish_mieu_to_hf(
     eval_file = Path("experiments/results/eval_summary.json")
     if eval_file.exists():
         eval_summary = json.loads(eval_file.read_text(encoding="utf-8"))
+
+    specs = [
+        ("MIEU-M1-Nano", "Alibaba-NLP/gte-modernbert-base", "149M"),
+        ("MIEU-M1-Mini", "Qwen/Qwen3-0.6B", "749M total (149M + 600M)"),
+    ]
+    published: list[str] = []
+
+    for variant, backbone, params_str in specs:
+        var_dir = rel / variant
+        if not var_dir.exists():
+            continue
+        repo_id = f"{hf_namespace}/{variant}"
+        api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
+        (var_dir / "README.md").write_text(
+            build_hf_model_card(variant, backbone, params_str, eval_summary), encoding="utf-8"
+        )
+        if Path("LICENSE").exists():
+            (var_dir / "LICENSE").write_text(Path("LICENSE").read_text(encoding="utf-8"), encoding="utf-8")
+        if (rel / "manifest.json").exists():
+            (var_dir / "manifest.json").write_text((rel / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+
+        upload_folder_with_retry(api, var_dir, repo_id, path_in_repo=".")
+        for extra in ("evaluation", "experiments", "logs"):
+            if Path(extra).exists():
+                upload_folder_with_retry(api, Path(extra), repo_id, path_in_repo=extra)
