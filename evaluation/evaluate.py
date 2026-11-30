@@ -18,3 +18,23 @@ def run_contradiction_chain_test(pipeline: MemLitePipeline | None = None) -> dic
     cities = [
         ("2025-01-01", "Austin"),
         ("2025-02-01", "Seattle"),
+        ("2025-03-01", "Chicago"),
+        ("2025-04-01", "Denver"),
+        ("2025-05-01", "Boston"),
+    ]
+    prev_id: str | None = None
+    for idx, (ts, city) in enumerate(cities):
+        if idx == 0:
+            batch = MemoryOperationBatch(
+                operations=[
+                    MemoryOperation(
+                        op="ADD", entity="user", relation="lives_in", value=city, t_valid=ts
+                    )
+                ]
+            )
+        else:
+            batch = MemoryOperationBatch(
+                operations=[
+                    MemoryOperation(
+                        op="UPDATE",
+                        target_id=prev_id,
