@@ -42,3 +42,25 @@ def export_memgate_to_onnx(
         pt_prob = torch.sigmoid(pt_logit).numpy()
         pt_emb_np = pt_emb.numpy()
         pt_conf_prob = torch.sigmoid(conflict_wrapper(dummy_ids, dummy_mask)).numpy()
+        pt_state_prob = torch.sigmoid(state_wrapper(dummy_state)).numpy()
+
+    enc_path = out_dir / "mieu_m1_nano_encode_fp32.onnx"
+    conf_path = out_dir / "mieu_m1_nano_conflict_fp32.onnx"
+    state_path = out_dir / "mieu_m1_nano_state_gate.onnx"
+
+    dynamic_axes = {"input_ids": {0: "batch", 1: "seq"}, "attention_mask": {0: "batch", 1: "seq"}}
+    torch.onnx.export(
+        encode_wrapper,
+        (dummy_ids, dummy_mask),
+        str(enc_path),
+        input_names=["input_ids", "attention_mask"],
+        output_names=["admission_logit", "embedding"],
+        dynamic_axes={**dynamic_axes, "admission_logit": {0: "batch"}, "embedding": {0: "batch"}},
+        opset_version=17,
+    )
+    torch.onnx.export(
+        conflict_wrapper,
+        (dummy_ids, dummy_mask),
+        str(conf_path),
+        input_names=["input_ids", "attention_mask"],
+        output_names=["conflict_logit"],
