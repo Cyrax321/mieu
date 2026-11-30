@@ -98,3 +98,20 @@ def main() -> None:
     print(f"[prepare_data] Per-source counts: {counts} | Firewall drops: {drops}")
 
     train_sft, val_sft = split_by_conversation(all_sft, val_ratio=0.1, seed=args.seed)
+    assert not ({r["conv_id"] for r in train_sft} & {r["conv_id"] for r in val_sft}), "Conversation leakage!"
+    train_dpo, val_dpo = split_by_conversation(dpo_recs, val_ratio=0.1, seed=args.seed)
+
+    for name, data in [
+        ("train_sft.jsonl", train_sft),
+        ("val_sft.jsonl", val_sft),
+        ("train_dpo.jsonl", train_dpo),
+        ("val_dpo.jsonl", val_dpo),
+    ]:
+        with (out_dir / name).open("w", encoding="utf-8") as f:
+            for rec in data:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(f"[prepare_data] Wrote {len(data)} records -> {out_dir / name}")
+
+
+if __name__ == "__main__":
+    main()
