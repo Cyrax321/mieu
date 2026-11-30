@@ -78,3 +78,23 @@ def ndcg_at_k(retrieved_ids: Sequence[str], gold_ids: set[str], k: int) -> float
     if not gold_ids or k <= 0:
         return 0.0
     dcg = sum(
+        1.0 / math.log2(rank + 1)
+        for rank, rid in enumerate(retrieved_ids[:k], start=1)
+        if rid in gold_ids
+    )
+    ideal_hits = min(len(gold_ids), k)
+    idcg = sum(1.0 / math.log2(r + 1) for r in range(1, ideal_hits + 1))
+    return dcg / idcg if idcg > 0 else 0.0
+
+
+def audn_macro_f1(pred_ops: Sequence[str], gold_ops: Sequence[str]) -> float:
+    labels = ("ADD", "UPDATE", "DELETE", "NOOP")
+    f1s: list[float] = []
+    for lbl in labels:
+        tp = sum(1 for p, g in zip(pred_ops, gold_ops) if p == lbl and g == lbl)
+        fp = sum(1 for p, g in zip(pred_ops, gold_ops) if p == lbl and g != lbl)
+        fn = sum(1 for p, g in zip(pred_ops, gold_ops) if p != lbl and g == lbl)
+        if tp + fp + fn == 0:
+            continue
+        prec = tp / max(1, tp + fp)
+        rec = tp / max(1, tp + fn)
