@@ -41,3 +41,46 @@ def evaluate_loss(model, loader: DataLoader, device: str, use_fp16: bool, use_bf
             out = model(
                 input_ids=batch["input_ids"].to(device, non_blocking=True),
                 attention_mask=batch["attention_mask"].to(device, non_blocking=True),
+                labels=batch["labels"].to(device, non_blocking=True),
+            )
+        total_loss += float(out.loss.item())
+        count += 1
+    model.train()
+    return total_loss / max(1, count)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train MemCore-600M SFT")
+    parser.add_argument("--config", type=str, default="configs/training_t4.yaml")
+    parser.add_argument("--model-config", type=str, default="configs/model.yaml")
+    parser.add_argument("--train-file", type=str, default="data/processed/train_sft.jsonl")
+    parser.add_argument("--val-file", type=str, default="data/processed/val_sft.jsonl")
+    parser.add_argument("--resume-from-checkpoint", type=str, default=None)
+    parser.add_argument("--patience", type=int, default=4, help="Early stopping eval intervals")
+    parser.add_argument("--require-gpu", action="store_true", help="Abort if CUDA GPU unavailable")
+    parser.add_argument("--max-steps", type=int, default=0)
+    args = parser.parse_args()
+
+    if args.require_gpu and not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU required (--require-gpu set) but torch.cuda.is_available() is False.")
+
+    t_cfg = yaml.safe_load(Path(args.config).read_text())
+    m_cfg = yaml.safe_load(Path(args.model_config).read_text())
+    core_cfg = m_cfg["memcore"]
+    train_cfg = t_cfg["memcore_sft"]
+    hw_cfg = t_cfg["hardware"]
+
+    set_seed(hw_cfg["seed"])
+    device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    use_fp16 = device == "cuda" and hw_cfg["precision"] == "fp16"
+    use_bf16 = device == "cuda" and hw_cfg["precision"] == "bf16"
+    model_dtype = torch.float16 if use_fp16 else (torch.bfloat16 if use_bf16 else torch.float32)
+    pin_mem = device == "cuda"
+    workers = 2 if device == "cuda" else 0
+
+    tokenizer = AutoTokenizer.from_pretrained(core_cfg["backbone"])
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    model = AutoModelForCausalLM.from_pretrained(
+        core_cfg["backbone"],
