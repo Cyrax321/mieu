@@ -213,3 +213,46 @@ def main() -> None:
                     if val_loss < best_val_loss:
                         best_val_loss = val_loss
                         no_improve_count = 0
+                        model.save_pretrained(out_dir / "best")
+                        tokenizer.save_pretrained(out_dir / "best")
+                    else:
+                        no_improve_count += 1
+
+                    latest_dir = out_dir / "latest"
+                    latest_dir.mkdir(parents=True, exist_ok=True)
+                    torch.save(
+                        {
+                            "model": model.state_dict(),
+                            "optimizer": optimizer.state_dict(),
+                            "scheduler": scheduler.state_dict(),
+                            "scaler": scaler.state_dict(),
+                            "epoch": epoch,
+                            "global_step": global_step,
+                            "best_val_loss": best_val_loss,
+                        },
+                        latest_dir / "trainer_state.pt",
+                    )
+
+                    if no_improve_count >= args.patience:
+                        print(f"[MemCore-SFT] Early stopping triggered at step={global_step}")
+                        stop_early = True
+                        break
+
+                if args.max_steps > 0 and global_step >= args.max_steps:
+                    break
+        if stop_early or (args.max_steps > 0 and global_step >= args.max_steps):
+            break
+
+    model.save_pretrained(out_dir / "final")
+    tokenizer.save_pretrained(out_dir / "final")
+    if history:
+        with (out_dir / "training_history.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
+            writer.writeheader()
+            writer.writerows(history)
+    (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+    print(f"[MemCore-SFT] Complete. Best val_loss={best_val_loss:.4f}")
+
+
+if __name__ == "__main__":
+    main()
