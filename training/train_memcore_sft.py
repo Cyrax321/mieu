@@ -84,3 +84,46 @@ def main() -> None:
 
     model = AutoModelForCausalLM.from_pretrained(
         core_cfg["backbone"],
+        torch_dtype=model_dtype,
+        attn_implementation=hw_cfg.get("attn_implementation", "sdpa"),
+    )
+    if hw_cfg.get("gradient_checkpointing", False):
+        model.gradient_checkpointing_enable()
+        model.config.use_cache = False
+
+    if train_cfg.get("use_lora", False):
+        from peft import LoraConfig, get_peft_model
+
+        lora_cfg = LoraConfig(
+            r=train_cfg["lora_r"],
+            lora_alpha=train_cfg["lora_alpha"],
+            lora_dropout=train_cfg["lora_dropout"],
+            target_modules=train_cfg["lora_target_modules"],
+            task_type="CAUSAL_LM",
+        )
+        model = get_peft_model(model, lora_cfg)
+        model.print_trainable_parameters()
+
+    model.to(device)
+
+    train_ds = MemCoreSFTDataset(load_jsonl(args.train_file), tokenizer, train_cfg["max_seq_length"])
+    val_ds = MemCoreSFTDataset(load_jsonl(args.val_file), tokenizer, train_cfg["max_seq_length"])
+    collator = make_causal_lm_collator(tokenizer.pad_token_id)
+
+    train_loader = DataLoader(
+        train_ds, batch_size=train_cfg["micro_batch_size"], shuffle=True,
+        collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+    )
+    val_loader = DataLoader(
+        val_ds, batch_size=train_cfg["micro_batch_size"], shuffle=False,
+        collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+    )
+
+    optimizer = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=train_cfg["learning_rate"],
+        weight_decay=train_cfg["weight_decay"],
+    )
+    grad_accum = train_cfg["gradient_accumulation_steps"]
+    total_steps = max(1, (len(train_loader) // grad_accum) * train_cfg["epochs"])
+    if args.max_steps > 0:
