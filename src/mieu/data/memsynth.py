@@ -100,3 +100,54 @@ def generate_memsynth_dataset(
                 _make_sft_record(
                     conv_id, turn_idx, ts, text, cands, batch.to_json(),
                     salience_label=1, state_change_label=0, skip_type="redundant_fact",
+                    state_features=[0.88, 0.05, 0.45], prev_turns=history[-2:],
+                )
+            )
+            history.append(text)
+            stats.total_turns += 1
+            stats.noop_redundant_turns += 1
+
+        # Turn 1 (WRITE - multi-entity ADD with episodic_summary)
+        ts1 = "2025-01-10"
+        t1 = f"Hi, I'm {name}. I live in {city1} and work as a {job}."
+        ep1 = f"{name} introduced themselves as a {job} living in {city1}."
+        ops1 = [
+            MemoryOperation(op="ADD", entity="user", relation="name", value=name, t_valid=ts1, episodic_summary=ep1),
+            MemoryOperation(op="ADD", entity="user", relation="lives_in", value=city1, t_valid=ts1, episodic_summary=ep1),
+            MemoryOperation(op="ADD", entity="user", relation="occupation", value=job, t_valid=ts1, episodic_summary=ep1),
+        ]
+        batch1 = MemoryOperationBatch(operations=ops1)
+        if not validate_temporal_consistency(existing, batch1, ts1):
+            sft_records.append(
+                _make_sft_record(
+                    conv_id, 1, ts1, t1, [], batch1.to_json(),
+                    salience_label=1, state_change_label=1, skip_type=None,
+                    state_features=[0.0, 0.0, 0.0], prev_turns=[],
+                )
+            )
+            for idx, op in enumerate(ops1):
+                aid = f"{conv_id}_a{idx}"
+                existing[aid] = MemoryAtom(
+                    atom_id=aid, entity=op.entity, relation=op.relation, value=op.value,
+                    t_valid=ts1, episodic_summary=ep1,
+                )
+            history.append(t1)
+            stats.total_turns += 1
+            stats.write_turns += 1
+            stats.add_ops += len(ops1)
+
+        # Turns 2-3 (chitchat NOOPs), Turn 4 (redundant-fact NOOP restating city1/job)
+        emit_chitchat_noop(2, "2025-01-12", rng.choice(_NOOP_TURNS))
+        emit_chitchat_noop(3, "2025-01-13", rng.choice(_NOOP_TURNS))
+        emit_redundant_noop(4, "2025-01-15", f"I still really enjoy living in {city1} and working as a {job}.")
+
+        # Turn 5 (WRITE - ADD diet+hobby or pet)
+        ts5 = "2025-02-04"
+        if conv_idx % 2 == 0:
+            t5 = f"By the way, I follow a {diet} diet and love {hobby}."
+            ep5 = f"User shared {diet} diet and {hobby} hobby."
+            ops5 = [
+                MemoryOperation(op="ADD", entity="user", relation="diet", value=diet, t_valid=ts5, episodic_summary=ep5),
+                MemoryOperation(op="ADD", entity="user", relation="hobby", value=hobby, t_valid=ts5, episodic_summary=ep5),
+            ]
+        else:
