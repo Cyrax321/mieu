@@ -78,3 +78,23 @@ def main() -> None:
         ma_recs, rem_ma = load_memalpha_sft(
             max_samples=args.memalpha_max_samples,
             parquet_path=args.memalpha_parquet,
+            firewall=firewall,
+        )
+        counts["memalpha"] = len(ma_recs)
+        drops["memalpha_dropped"] = rem_ma
+        all_sft.extend(ma_recs)
+
+    write_pct = 100.0 * stats.write_turns / max(1, stats.total_turns)
+    chitchat_pct = 100.0 * stats.noop_chitchat_turns / max(1, stats.total_turns)
+    redundant_pct = 100.0 * stats.noop_redundant_turns / max(1, stats.total_turns)
+    print(
+        f"[prepare_data] MemSynth turns={stats.total_turns} | "
+        f"WRITE={stats.write_turns} ({write_pct:.1f}%) | "
+        f"NOOP_chitchat={stats.noop_chitchat_turns} ({chitchat_pct:.1f}%) | "
+        f"NOOP_redundant={stats.noop_redundant_turns} ({redundant_pct:.1f}%) | "
+        f"ADD={stats.add_ops} | UPDATE={stats.update_ops} | DELETE={stats.delete_ops} | "
+        f"DPO_pairs={stats.dpo_pairs} | Verifier_rejections={stats.rejected_by_verifier}"
+    )
+    print(f"[prepare_data] Per-source counts: {counts} | Firewall drops: {drops}")
+
+    train_sft, val_sft = split_by_conversation(all_sft, val_ratio=0.1, seed=args.seed)
