@@ -64,3 +64,25 @@ def export_memgate_to_onnx(
         str(conf_path),
         input_names=["input_ids", "attention_mask"],
         output_names=["conflict_logit"],
+        dynamic_axes={**dynamic_axes, "conflict_logit": {0: "batch"}},
+        opset_version=17,
+    )
+    torch.onnx.export(
+        state_wrapper,
+        (dummy_state,),
+        str(state_path),
+        input_names=["state_features"],
+        output_names=["write_logit"],
+        dynamic_axes={"state_features": {0: "batch"}, "write_logit": {0: "batch"}},
+        opset_version=17,
+    )
+
+    if quantize_int8:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+
+        enc_int8 = out_dir / "mieu_m1_nano_encode_int8.onnx"
+        conf_int8 = out_dir / "mieu_m1_nano_conflict_int8.onnx"
+        quantize_dynamic(str(enc_path), str(enc_int8), weight_type=QuantType.QInt8)
+        quantize_dynamic(str(conf_path), str(conf_int8), weight_type=QuantType.QInt8)
+        enc_target, conf_target = enc_int8, conf_int8
+    else:
