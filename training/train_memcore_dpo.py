@@ -226,3 +226,8 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+    print(f"[MemCore-DPO] Saved final DPO checkpoint -> {out_dir / 'final'}")
+
+
+if __name__ == "__main__":
+    main()
