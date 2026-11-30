@@ -15,7 +15,7 @@ from evaluation.metrics import (
     reciprocal_rank,
     token_f1,
 )
-from mieu.schema import MemoryOperation, MemoryOperationBatch, parse_memory_operations
+from mieu.schema import MemoryAtom, MemoryOperation, MemoryOperationBatch, parse_memory_operations
 from mieu.store import SQLiteMemoryStore
 
 
@@ -68,6 +68,20 @@ def _load_split_records(path: Path, limit: int = 200) -> list[dict[str, Any]]:
                 if limit > 0 and len(rows) >= limit:
                     break
     return rows
+
+
+def _load_baselines(baseline_dir: Path | None) -> dict[str, Any]:
+    """Load Cell 5 EXP-001 baseline results for comparison table."""
+    baselines: dict[str, Any] = {}
+    if baseline_dir is None or not baseline_dir.exists():
+        return baselines
+    for jf in baseline_dir.glob("*.json"):
+        try:
+            data = json.loads(jf.read_text(encoding="utf-8"))
+            baselines[jf.stem] = data
+        except (json.JSONDecodeError, OSError):
+            pass
+    return baselines
 
 
 def evaluate_nano_splits(
@@ -148,11 +162,6 @@ def evaluate_nano_splits(
 
     # Retrieval Recall@8 & MRR sanity via SQLite store
     store = SQLiteMemoryStore()
-    store.add_atom(
-        parse_memory_operations('[{"op":"ADD","entity":"user","relation":"lives_in","value":"Seattle","t_valid":"2025-01-01"}]').operations[0],  # type: ignore[arg-type]
-    ) if False else None
-    from mieu.schema import MemoryAtom
-
     aid = store.add_atom(MemoryAtom(entity="user", relation="lives_in", value="Seattle", t_valid="2025-01-01", source_turn_id="ev1"))
     ret = [a.source_turn_id or a.atom_id or "" for a in store.retrieve("lives_in Seattle", top_k=8)]
     out["retrieval_recall_at_8"] = recall_at_k(ret, {"ev1"}, 8)
@@ -231,20 +240,51 @@ def evaluate_mini_splits(
     return out
 
 
-def _print_summary_table(nano: dict[str, Any], mini: dict[str, Any]) -> None:
-    print("\n=== MIEU Evaluation Summary ===")
-    header = f"{'Model':<15} | {'Train Acc':<9} | {'Val Acc':<9} | {'Test Acc':<9} | {'Macro F1':<8} | {'JSON Val':<8} | {'R@8':<6} | {'MRR':<6}"
+def _fmt(val: float | None, width: int = 7) -> str:
+    return f"{val:.3f}" if val is not None else "N/A"
+
+
+def _print_summary_table(
+    nano: dict[str, Any],
+    mini: dict[str, Any],
+    baselines: dict[str, Any] | None = None,
+) -> None:
+    print("\n" + "=" * 100)
+    print("  MIEU EVALUATION SUMMARY — Trained Models vs. Pre-Training Baselines")
+    print("=" * 100)
+
+    header = f"{'Source':<22} | {'Acc(Tr)':<7} | {'Acc(Va)':<7} | {'Acc(Te)':<7} | {'MacF1':<7} | {'Prec':<7} | {'Rec':<7} | {'JSON%':<7} | {'R@8':<7} | {'MRR':<7}"
     print(header)
     print("-" * len(header))
+
     for m in (nano, mini):
-        tr = f"{m['train_accuracy']:.3f}" if m["train_accuracy"] is not None else "N/A"
-        va = f"{m['val_accuracy']:.3f}" if m["val_accuracy"] is not None else "N/A"
-        te = f"{m['test_accuracy']:.3f}" if m["test_accuracy"] is not None else "N/A"
-        f1 = f"{m['macro_f1']:.3f}" if m["macro_f1"] is not None else "N/A"
-        jv = f"{m['json_validity_rate']:.3f}" if m["json_validity_rate"] is not None else "N/A"
-        r8 = f"{m['retrieval_recall_at_8']:.3f}" if m["retrieval_recall_at_8"] is not None else "N/A"
-        mrr = f"{m['mrr']:.3f}" if m["mrr"] is not None else "N/A"
-        print(f"{m['model']:<15} | {tr:<9} | {va:<9} | {te:<9} | {f1:<8} | {jv:<8} | {r8:<6} | {mrr:<6}")
+        print(
+            f"{m['model']:<22} | "
+            f"{_fmt(m['train_accuracy'])} | "
+            f"{_fmt(m['val_accuracy'])} | "
+            f"{_fmt(m['test_accuracy'])} | "
+            f"{_fmt(m['macro_f1'])} | "
+            f"{_fmt(m['precision'])} | "
+            f"{_fmt(m['recall'])} | "
+            f"{_fmt(m.get('json_validity_rate'))} | "
+            f"{_fmt(m['retrieval_recall_at_8'])} | "
+            f"{_fmt(m['mrr'])}"
+        )
+
+    if baselines:
+        print("-" * len(header))
+        for bname, bdata in baselines.items():
+            r8 = bdata.get("recall_at_8", bdata.get("recall@8"))
+            mrr = bdata.get("mrr")
+            acc = bdata.get("accuracy")
+            print(
+                f"{'B: ' + bname:<22} | "
+                f"{_fmt(acc)} | {'---':<7} | {'---':<7} | "
+                f"{'---':<7} | {'---':<7} | {'---':<7} | {'---':<7} | "
+                f"{_fmt(r8)} | {_fmt(mrr)}"
+            )
+
+    print("=" * 100)
 
 
 def main() -> None:
@@ -254,6 +294,7 @@ def main() -> None:
     parser.add_argument("--val-file", type=str, default="data/processed/val_sft.jsonl")
     parser.add_argument("--test-file", type=str, default="data/processed/val_sft.jsonl")
     parser.add_argument("--splits", nargs="+", default=["train", "val", "test"])
+    parser.add_argument("--baseline-dir", type=str, default=None, help="Path to experiments/results/ with EXP-001 baseline JSONs")
     parser.add_argument("--output", type=str, default="evaluation/results/combined_metrics.json")
     args = parser.parse_args()
 
@@ -262,6 +303,8 @@ def main() -> None:
 
     nano = evaluate_nano_splits(model_dir, train_p, val_p, test_p, args.splits)
     mini = evaluate_mini_splits(model_dir, train_p, val_p, test_p, args.splits)
+
+    baselines = _load_baselines(Path(args.baseline_dir)) if args.baseline_dir else None
 
     out_path = Path(args.output)
     out_dir = out_path.parent
@@ -272,10 +315,11 @@ def main() -> None:
     combined = {
         "MIEU-M1-Nano": nano,
         "MIEU-M1-Mini": mini,
+        "baselines": baselines or {},
         "latency_sanity": latency_percentiles([10.0, 12.0, 14.0]),
     }
     out_path.write_text(json.dumps(combined, indent=2), encoding="utf-8")
-    _print_summary_table(nano, mini)
+    _print_summary_table(nano, mini, baselines)
 
 
 if __name__ == "__main__":
