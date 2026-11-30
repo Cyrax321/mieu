@@ -98,3 +98,16 @@ def main() -> None:
     results: dict[str, object] = {
         "contradiction_chain": run_contradiction_chain_test(),
         "latency_sanity": latency_percentiles([10.0, 12.0, 14.0]),
+        "token_f1_sanity": token_f1("Boston", "Boston"),
+    }
+    if Path(args.val_file).exists():
+        results["val_metrics"] = evaluate_val_predictions(args.val_file, args.pred_file)
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(json.dumps(results, indent=2))
+
+
+if __name__ == "__main__":
+    main()
