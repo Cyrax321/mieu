@@ -38,3 +38,4 @@ if [ -x "${LLAMA_CPP_DIR}/build/bin/llama-quantize" ]; then
   "${LLAMA_CPP_DIR}/build/bin/llama-quantize" outputs/MIEU-M1-Mini-f16.gguf outputs/MIEU-M1-Mini-Q4_K_M.gguf Q4_K_M
   "${LLAMA_CPP_DIR}/build/bin/llama-quantize" outputs/MIEU-M1-Mini-f16.gguf outputs/MIEU-M1-Mini-Q8_0.gguf Q8_0
 fi
+echo "GGUF export complete -> outputs/"
