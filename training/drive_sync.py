@@ -58,3 +58,23 @@ class DriveSyncManager:
     def run_and_log(self, cmd: list[str], log_name: str) -> int:
         """Run a subprocess, tee stdout/stderr to logs/<log_name>.log, and sync to Drive."""
         log_file = self.logs_dir / f"{log_name}.log"
+        env = os.environ.copy()
+        env["PYTHONPATH"] = f"src:.{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+
+        with log_file.open("w", encoding="utf-8") as lf:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=env,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                lf.write(line)
+            rc = proc.wait()
+
+        self.sync_path(log_file, f"logs/{log_file.name}")
+        return rc
+
