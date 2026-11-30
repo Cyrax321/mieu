@@ -64,3 +64,36 @@ def test_sqlite_store_hybrid_retrieval_and_soft_invalidation():
     store = SQLiteMemoryStore(":memory:", vector_dim=4)
     emb1 = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
     emb2 = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+
+    b1 = MemoryOperationBatch(
+        operations=[
+            MemoryOperation(op="ADD", entity="user", relation="lives_in", value="Austin", t_valid="2025-01-01"),
+            MemoryOperation(op="ADD", entity="user", relation="occupation", value="ML Engineer", t_valid="2025-01-01"),
+        ]
+    )
+    ids = store.apply_operations(b1, turn_id="t1", embeddings=[emb1, emb2])
+    assert len(ids) == 2
+
+    b2 = MemoryOperationBatch(
+        operations=[
+            MemoryOperation(
+                op="UPDATE",
+                target_id=ids[0],
+                entity="user",
+                relation="lives_in",
+                value="Seattle",
+                t_valid="2025-04-01",
+            )
+        ]
+    )
+    store.apply_operations(b2, turn_id="t2", embeddings=[emb1])
+
+    active = store.list_atoms(active_only=True)
+    assert len(active) == 2
+    assert {a.value for a in active} == {"Seattle", "ML Engineer"}
+
+    feb = store.query_as_of("2025-02-15")
+    assert {a.value for a in feb} == {"Austin", "ML Engineer"}
+
+    hits = store.retrieve("Seattle", query_embedding=emb1, top_k=2, active_only=True)
+    assert hits[0].value == "Seattle"
