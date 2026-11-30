@@ -127,3 +127,46 @@ def main() -> None:
     grad_accum = train_cfg["gradient_accumulation_steps"]
     total_steps = max(1, (len(train_loader) // grad_accum) * train_cfg["epochs"])
     if args.max_steps > 0:
+        total_steps = min(total_steps, args.max_steps)
+    scheduler = get_cosine_schedule_with_warmup(
+        optimizer, int(total_steps * train_cfg["warmup_ratio"]), total_steps
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+
+    out_dir = Path(train_cfg["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    best_val_loss = float("inf")
+    start_epoch = 0
+    global_step = 0
+    no_improve_count = 0
+
+    if args.resume_from_checkpoint and (Path(args.resume_from_checkpoint) / "trainer_state.pt").exists():
+        state = torch.load(Path(args.resume_from_checkpoint) / "trainer_state.pt", map_location=device)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        start_epoch = state["epoch"]
+        global_step = state["global_step"]
+        best_val_loss = state.get("best_val_loss", float("inf"))
+        print(f"[MemCore-SFT] Resumed from {args.resume_from_checkpoint} at epoch={start_epoch}, step={global_step}")
+
+    history: list[dict[str, Any]] = []
+    t_start = time.perf_counter()
+    stop_early = False
+    model.train()
+
+    for epoch in range(start_epoch, train_cfg["epochs"]):
+        optimizer.zero_grad()
+        for step, batch in enumerate(train_loader):
+            with torch.amp.autocast(
+                "cuda",
+                enabled=(use_fp16 or use_bf16),
+                dtype=(torch.float16 if use_fp16 else torch.bfloat16),
+            ):
+                out = model(
+                    input_ids=batch["input_ids"].to(device, non_blocking=True),
+                    attention_mask=batch["attention_mask"].to(device, non_blocking=True),
+                    labels=batch["labels"].to(device, non_blocking=True),
+                )
+                loss = out.loss / grad_accum
