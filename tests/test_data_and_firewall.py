@@ -23,3 +23,28 @@ def test_memsynth_generation_and_schema_validity():
 
     for dpo in dpo_recs:
         c_batch = parse_memory_operations(dpo["chosen"])
+        r_batch = parse_memory_operations(dpo["rejected"])
+        assert c_batch.operations[0].op == "UPDATE"
+        assert r_batch.operations[0].op == "ADD"
+
+
+def test_contamination_firewall_blocks_13gram_overlap():
+    eval_text = (
+        "Last summer I moved from Austin Texas to Seattle Washington to start my new engineering role."
+    )
+    fw = ContaminationFirewall(ngram_size=13)
+    n_indexed = fw.index_eval_texts([eval_text])
+    assert n_indexed > 0
+
+    examples = [
+        {"turn_text": "Last summer I moved from Austin Texas to Seattle Washington to start my new engineering role!"},
+        {"turn_text": "I enjoy drinking espresso in the morning before work."},
+    ]
+    clean, removed = fw.filter_examples(examples)
+    assert removed == 1
+    assert len(clean) == 1
+    assert "espresso" in clean[0]["turn_text"]
+
+
+def test_conversation_level_split_has_zero_overlap():
+    sft_recs, _, _ = generate_memsynth_dataset(num_conversations=20, seed=42)
