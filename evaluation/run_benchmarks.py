@@ -343,3 +343,72 @@ def evaluate_b1_locomo(
             query_lats.append((time.perf_counter() - t0) * 1000.0)
             retrieved_tokens.append(sum(len(m.split()) for m in mems))
             ret_ids = {a.source_turn_id for a in atoms if a.source_turn_id}
+            if gold_ev:
+                any_ev_hits.append(float(bool(gold_ev & ret_ids)))
+        store.close()
+
+    return {
+        "baseline": "B1_zeroshot_qwen3_0.6b",
+        "num_questions": len(any_ev_hits),
+        "json_schema_validity": valid_json / max(1, total_turns),
+        "evidence_recall_at_k": float(np.mean(any_ev_hits)) if any_ev_hits else 0.0,
+        "avg_retrieved_tokens": float(np.mean(retrieved_tokens)) if retrieved_tokens else 0.0,
+        "ingest_latency": latency_percentiles(ingest_lats),
+        "query_latency": latency_percentiles(query_lats),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="EXP-001 Baseline Evaluation Harness")
+    parser.add_argument("--baseline", choices=["b0", "b1", "both"], default="b0")
+    parser.add_argument("--dataset", choices=["locomo", "longmemeval_s"], default="locomo")
+    parser.add_argument("--locomo-path", type=str, default="data/raw/locomo10.json")
+    parser.add_argument("--longmemeval-path", type=str, default=None)
+    parser.add_argument("--max-convs", type=int, default=10)
+    parser.add_argument("--max-samples", type=int, default=100)
+    parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--retrieval-only", action="store_true")
+    parser.add_argument("--bm25-only", action="store_true", help="Pure FTS5 BM25 diagnostic")
+    parser.add_argument("--use-hash-embedder", action="store_true", help="Offline CPU dry-run embedder")
+    parser.add_argument("--answerer-backend", choices=["local_hf", "openai_compat"], default="local_hf")
+    parser.add_argument("--answerer-model", type=str, default="Qwen/Qwen3-8B")
+    parser.add_argument("--api-base", type=str, default=None)
+    parser.add_argument("--output", type=str, default="experiments/results/exp001_baselines.json")
+    args = parser.parse_args()
+
+    if args.bm25_only:
+        embed_fn = None
+        vec_dim = 256
+    elif args.use_hash_embedder:
+        embed_fn = lambda txt: _hash_dense_embed(txt, dim=256)
+        vec_dim = 256
+    else:
+        hf_emb = HFDenseEmbedder("Alibaba-NLP/gte-modernbert-base")
+        embed_fn = hf_emb.embed
+        vec_dim = hf_emb.dim
+
+    answerer = (
+        None
+        if args.retrieval_only
+        else Answerer(args.answerer_backend, args.answerer_model, args.api_base)
+    )
+
+    report: dict[str, Any] = {"dataset": args.dataset, "retrieval_only": args.retrieval_only}
+    if args.dataset == "locomo":
+        convs = load_locomo(args.locomo_path, auto_download=True)
+        if args.baseline in ("b0", "both"):
+            report["b0"] = evaluate_b0_locomo(
+                convs, embed_fn, vec_dim, answerer=answerer, top_k=args.top_k, max_convs=args.max_convs
+            )
+        if args.baseline in ("b1", "both"):
+            report["b1"] = evaluate_b1_locomo(
+                convs, embed_fn, vec_dim, answerer=answerer, top_k=args.top_k, max_convs=min(2, args.max_convs)
+            )
+    else:
+        samples = load_longmemeval_s(args.longmemeval_path, max_samples=args.max_samples)
+        report["num_samples"] = len(samples)
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
