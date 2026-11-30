@@ -170,3 +170,46 @@ def main() -> None:
                     labels=batch["labels"].to(device, non_blocking=True),
                 )
                 loss = out.loss / grad_accum
+
+            scaler.scale(loss).backward()
+            if (step + 1) % grad_accum == 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg["max_grad_norm"])
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad()
+                scheduler.step()
+                global_step += 1
+
+                if global_step % 25 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                    vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
+                    elapsed = time.perf_counter() - t_start
+                    row = {
+                        "epoch": epoch,
+                        "step": global_step,
+                        "train_loss": round(float(loss.item() * grad_accum), 4),
+                        "val_loss": None,
+                        "lr": round(float(scheduler.get_last_lr()[0]), 8),
+                        "vram_mb": round(vram_mb, 1),
+                        "elapsed_s": round(elapsed, 1),
+                    }
+                    history.append(row)
+                    print(f"[MemCore-SFT] {row}")
+
+                if global_step % train_cfg["eval_steps"] == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                    val_loss = evaluate_loss(model, val_loader, device, use_fp16, use_bf16)
+                    vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
+                    history.append({
+                        "epoch": epoch,
+                        "step": global_step,
+                        "train_loss": None,
+                        "val_loss": round(val_loss, 4),
+                        "lr": round(float(scheduler.get_last_lr()[0]), 8),
+                        "vram_mb": round(vram_mb, 1),
+                        "elapsed_s": round(time.perf_counter() - t_start, 1),
+                    })
+                    print(f"[MemCore-SFT Eval] step={global_step} val_loss={val_loss:.4f}")
+
+                    if val_loss < best_val_loss:
+                        best_val_loss = val_loss
+                        no_improve_count = 0
