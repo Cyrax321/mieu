@@ -150,3 +150,41 @@ def main() -> None:
         optimizer, int(total_steps * dpo_cfg["warmup_ratio"]), total_steps
     )
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+
+    out_dir = Path(dpo_cfg["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    global_step = 0
+    history = []
+    t_start = time.perf_counter()
+    model.train()
+
+    for epoch in range(dpo_cfg["epochs"]):
+        random.shuffle(records)
+        optimizer.zero_grad()
+        for step, rec in enumerate(records):
+            c_ids, c_lbl = encode_pair(tokenizer, rec, "chosen", dpo_cfg["max_seq_length"])
+            r_ids, r_lbl = encode_pair(tokenizer, rec, "rejected", dpo_cfg["max_seq_length"])
+            c_ids, c_lbl = c_ids.to(device), c_lbl.to(device)
+            r_ids, r_lbl = r_ids.to(device), r_lbl.to(device)
+
+            with torch.amp.autocast("cuda", enabled=use_fp16, dtype=torch.float16):
+                pi_c, c_nll = compute_sequence_logps(model, c_ids, c_lbl)
+                pi_r, _ = compute_sequence_logps(model, r_ids, r_lbl)
+
+                with torch.no_grad():
+                    if ref_model is None:
+                        with model.disable_adapter():
+                            ref_c, _ = compute_sequence_logps(model, c_ids, c_lbl)
+                            ref_r, _ = compute_sequence_logps(model, r_ids, r_lbl)
+                    else:
+                        ref_c, _ = compute_sequence_logps(ref_model, c_ids, c_lbl)
+                        ref_r, _ = compute_sequence_logps(ref_model, r_ids, r_lbl)
+
+                losses = dpo_with_sft_loss(
+                    pi_c,
+                    pi_r,
+                    ref_c,
+                    ref_r,
+                    c_nll,
+                    beta=dpo_cfg["beta"],
+                    sft_reg_lambda=dpo_cfg["sft_reg_lambda"],
