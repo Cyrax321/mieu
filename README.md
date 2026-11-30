@@ -18,3 +18,22 @@ pip install -e ".[train,export,eval,dev]"
 
 For lightweight CPU inference only (no PyTorch required when using ONNX/GGUF):
 
+```bash
+pip install -e .
+```
+
+## Quick Start (Colab T4 16 GB)
+
+Open [notebooks/mieu_m1_colab_t4.ipynb](notebooks/mieu_m1_colab_t4.ipynb) in Google Colab with a **T4 GPU**.
+
+## CLI Usage
+
+```bash
+mieu --db memory.sqlite add --relation lives_in --value Seattle --t-valid 2025-04-01
+mieu --db memory.sqlite query "Where does the user live?" --active-only
+mieu --db memory.sqlite stats
+```
+
+## License
+
+Apache-2.0 (compatible with `Alibaba-NLP/gte-modernbert-base`, `Qwen/Qwen3-0.6B`, and `YuWangX/Memalpha-full`).
