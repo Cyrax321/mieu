@@ -49,3 +49,54 @@ class SynthStats:
     update_ops: int = 0
     delete_ops: int = 0
     dpo_pairs: int = 0
+    rejected_by_verifier: int = 0
+
+
+def _resolve_relative_date(session_iso: str, delta_days: int) -> str:
+    return (date.fromisoformat(session_iso) + timedelta(days=delta_days)).isoformat()
+
+
+def generate_memsynth_dataset(
+    num_conversations: int = 500,
+    seed: int = 42,
+    output_dir: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], SynthStats]:
+    """Generate trajectories with ~29% WRITE / ~54% chitchat NOOP / ~17% redundant-fact NOOP."""
+    rng = random.Random(seed)
+    sft_records: list[dict[str, Any]] = []
+    dpo_records: list[dict[str, Any]] = []
+    stats = SynthStats()
+
+    for conv_idx in range(num_conversations):
+        name = rng.choice(_NAMES)
+        city1, city2 = rng.sample(_CITIES, 2)
+        job = rng.choice(_JOBS)
+        diet = rng.choice(_DIETS)
+        pet = rng.choice(_PETS)
+        hobby = rng.choice(_HOBBIES)
+
+        existing: dict[str, MemoryAtom] = {}
+        conv_id = f"synth_{conv_idx:05d}"
+        history: list[str] = []
+
+        def emit_chitchat_noop(turn_idx: int, ts: str, text: str) -> None:
+            batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+            cands = list(existing.values())[:5]
+            sft_records.append(
+                _make_sft_record(
+                    conv_id, turn_idx, ts, text, cands, batch.to_json(),
+                    salience_label=0, state_change_label=0, skip_type="low_salience",
+                    state_features=[0.12, 0.02, 0.03], prev_turns=history[-2:],
+                )
+            )
+            history.append(text)
+            stats.total_turns += 1
+            stats.noop_chitchat_turns += 1
+
+        def emit_redundant_noop(turn_idx: int, ts: str, text: str) -> None:
+            batch = MemoryOperationBatch(operations=[MemoryOperation(op="NOOP")])
+            cands = list(existing.values())[:5]
+            sft_records.append(
+                _make_sft_record(
+                    conv_id, turn_idx, ts, text, cands, batch.to_json(),
+                    salience_label=1, state_change_label=0, skip_type="redundant_fact",
