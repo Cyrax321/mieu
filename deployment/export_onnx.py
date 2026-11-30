@@ -86,3 +86,25 @@ def export_memgate_to_onnx(
         quantize_dynamic(str(conf_path), str(conf_int8), weight_type=QuantType.QInt8)
         enc_target, conf_target = enc_int8, conf_int8
     else:
+        enc_target, conf_target = enc_path, conf_path
+
+    ort_gate = ONNXMemGate(enc_target, conf_target, state_path)
+    for _ in range(3):
+        ort_gate.predict(dummy_ids.numpy(), dummy_mask.numpy())
+        ort_gate.predict_conflict(dummy_ids.numpy(), dummy_mask.numpy())
+        ort_gate.predict_state_change(dummy_state.numpy())
+
+    latencies = []
+    ort_prob, ort_emb, ort_conf, ort_state = None, None, None, None
+    for _ in range(20):
+        t0 = time.perf_counter()
+        ort_prob, _, ort_emb = ort_gate.predict(dummy_ids.numpy(), dummy_mask.numpy())
+        ort_conf = ort_gate.predict_conflict(dummy_ids.numpy(), dummy_mask.numpy())
+        ort_state = ort_gate.predict_state_change(dummy_state.numpy())
+        latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    return {
+        "encode_size_mb": enc_target.stat().st_size / (1024 * 1024),
+        "conflict_size_mb": conf_target.stat().st_size / (1024 * 1024),
+        "state_gate_size_kb": state_path.stat().st_size / 1024.0,
+        "prob_max_abs_diff": float(np.max(np.abs(pt_prob - ort_prob))),
