@@ -51,7 +51,28 @@ class DriveSyncManager:
                     return str(dst_p)
             except OSError:
                 pass
-        return str(shutil.copy2(src_p, dst_p))
+        try:
+            return str(shutil.copy2(src_p, dst_p))
+        except OSError as exc:
+            print(f"[DriveSync] Warning: failed to sync {src_p} -> {dst_p} ({exc}); keeping local copy.")
+            return str(dst_p)
+
+    def _has_space_for(self, src_path: Path, min_headroom_mb: int = 100) -> bool:
+        """Return False on Colab Drive if free quota is too low for src_path."""
+        if not getattr(self, "is_colab_drive", False):
+            return True
+        try:
+            free_bytes = shutil.disk_usage(self.base_dir).free
+        except OSError:
+            return True
+        if free_bytes < min_headroom_mb * 1024 * 1024:
+            return False
+        if src_path.is_file():
+            return src_path.stat().st_size + 16 * 1024 * 1024 < free_bytes
+        total_bytes = sum(
+            p.stat().st_size for p in src_path.rglob("*") if p.is_file()
+        )
+        return total_bytes + 32 * 1024 * 1024 < free_bytes
 
     def sync_path(self, src: str | Path, dest_subdir: str | None = None) -> Path:
         """Copy a file or directory into MIEU_Drive_Root/<run_id>/<dest_subdir>."""
@@ -60,6 +81,14 @@ class DriveSyncManager:
             raise FileNotFoundError(f"Cannot sync missing path: {src_path}")
 
         dest = self.base_dir / (dest_subdir or src_path.name)
+        if not self._has_space_for(src_path):
+            free_mb = shutil.disk_usage(self.base_dir).free / (1024 * 1024)
+            print(
+                f"[DriveSync] Drive space low/full ({free_mb:.1f} MB free); "
+                f"skipping Drive copy of {src_path} (local copy on VM disk is intact)."
+            )
+            return dest
+
         if src_path.is_dir():
             shutil.copytree(
                 src_path,

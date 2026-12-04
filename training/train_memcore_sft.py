@@ -178,7 +178,7 @@ def main() -> None:
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0), **loader_kwargs,
     )
-    val_bs = min(4, max(1, int(train_cfg["micro_batch_size"])))
+    val_bs = min(8, max(1, int(train_cfg["micro_batch_size"])))
     val_sampler = BucketedBatchSampler(
         val_ds.lengths, batch_size=val_bs, seed=hw_cfg["seed"]
     )
