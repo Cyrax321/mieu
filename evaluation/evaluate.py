@@ -90,10 +90,11 @@ def evaluate_nano_splits(
     val_file: Path,
     test_file: Path,
     splits: list[str],
+    max_eval_samples: int = 200,
 ) -> dict[str, Any]:
     """Compute Train/Val/Test Accuracy, Precision, Recall, Binary/Macro F1 & Retrieval Recall@K/MRR."""
     split_map = {"train": train_file, "val": val_file, "test": test_file}
-    nano_dir = model_dir / "MIEU-M1-Nano"
+    nano_dir = model_dir if (model_dir / "memgate.pt").exists() else (model_dir / "MIEU-M1-Nano")
     metrics_file = nano_dir / "metrics.json"
     cal_file = nano_dir / "calibrated_thresholds.json"
 
@@ -134,7 +135,7 @@ def evaluate_nano_splits(
             tau = float(cal["calibrated_threshold"])
 
     for sp in splits:
-        recs = _load_split_records(split_map[sp], limit=200)
+        recs = _load_split_records(split_map[sp], limit=max_eval_samples)
         if not recs:
             continue
         y_true = [int(r.get("state_change_label", r["is_write"])) for r in recs]
@@ -173,17 +174,42 @@ def evaluate_nano_splits(
     return out
 
 
+def _find_mini_checkpoint(model_dir: Path) -> Path | None:
+    for d in (model_dir / "MIEU-M1-Mini", model_dir):
+        has_weights = (
+            (d / "model.safetensors").exists()
+            or (d / "pytorch_model.bin").exists()
+            or (d / "model.safetensors.index.json").exists()
+            or (d / "adapter_config.json").exists()
+        )
+        if (d / "config.json").exists() and has_weights:
+            return d
+    return None
+
+
 def evaluate_mini_splits(
     model_dir: Path,
     train_file: Path,
     val_file: Path,
     test_file: Path,
     splits: list[str],
+    max_eval_samples: int = 200,
 ) -> dict[str, Any]:
     """Compute Train/Val/Test Accuracy, Macro F1, Token F1, JSON Validity & Contradiction Chain."""
     split_map = {"train": train_file, "val": val_file, "test": test_file}
+    mini_ckpt = _find_mini_checkpoint(model_dir)
+    engine = None
+    if mini_ckpt is not None:
+        from mieu.memcore import MemCoreConfig, MemCoreEngine
+
+        engine = MemCoreEngine(
+            str(mini_ckpt),
+            MemCoreConfig(backbone=str(mini_ckpt), max_new_tokens=320, temperature=0.0),
+        )
+
     out: dict[str, Any] = {
         "model": "MIEU-M1-Mini",
+        "evaluation_mode": "live_inference" if engine is not None else "no_checkpoint",
         "train_accuracy": None,
         "val_accuracy": None,
         "test_accuracy": None,
@@ -199,41 +225,88 @@ def evaluate_mini_splits(
     }
 
     for sp in splits:
-        recs = _load_split_records(split_map[sp], limit=200)
+        recs = _load_split_records(split_map[sp], limit=max_eval_samples)
         if not recs:
             continue
-        valid = 0
-        gold_ops, pred_ops, tok_f1s = [], [], []
-        for r in recs:
-            g_batch = parse_memory_operations(r["target_json"])
-            gold_op = g_batch.operations[0].op
-            gold_ops.append(gold_op)
-            try:
-                p_batch = parse_memory_operations(r.get("pred_json", r["target_json"]))
-                valid += 1
-                pred_op = p_batch.operations[0].op
-                pred_ops.append(pred_op)
-                tok_f1s.append(token_f1(p_batch.to_json(), g_batch.to_json()))
-            except ValueError:
-                pred_ops.append("INVALID")
-                tok_f1s.append(0.0)
 
-        acc = sum(1 for g, p in zip(gold_ops, pred_ops) if g == p) / max(1, len(gold_ops))
-        mf1 = audn_macro_f1(pred_ops, gold_ops)
-        tf1 = sum(tok_f1s) / max(1, len(tok_f1s))
-        jval = valid / max(1, len(recs))
-        out["splits"][sp] = {
-            "accuracy": acc,
-            "macro_f1": mf1,
-            "token_f1": tf1,
-            "json_validity_rate": jval,
-        }
-        out[f"{sp}_accuracy"] = acc
-        out["macro_f1"] = mf1
-        out["token_f1"] = tf1
-        out["precision"] = mf1
-        out["recall"] = acc
-        out["json_validity_rate"] = jval
+        if engine is not None:
+            valid = 0
+            gold_ops, pred_ops, tok_f1s = [], [], []
+            for r in recs:
+                g_batch = parse_memory_operations(r["target_json"])
+                gold_ops.append(g_batch.operations[0].op)
+                cands = [MemoryAtom(**c) for c in r.get("candidates", [])]
+                try:
+                    p_batch = engine.consolidate(r["turn_text"], r.get("timestamp", ""), cands)
+                    valid += 1
+                    pred_ops.append(p_batch.operations[0].op)
+                    tok_f1s.append(token_f1(p_batch.to_json(), g_batch.to_json()))
+                except ValueError:
+                    pred_ops.append("INVALID")
+                    tok_f1s.append(0.0)
+
+            acc = sum(1 for g, p in zip(gold_ops, pred_ops) if g == p) / max(1, len(gold_ops))
+            mf1 = audn_macro_f1(pred_ops, gold_ops)
+            tf1 = sum(tok_f1s) / max(1, len(tok_f1s))
+            jval = valid / max(1, len(recs))
+            out["splits"][sp] = {
+                "accuracy": acc,
+                "macro_f1": mf1,
+                "token_f1": tf1,
+                "json_validity_rate": jval,
+            }
+            out[f"{sp}_accuracy"] = acc
+            out["macro_f1"] = mf1
+            out["token_f1"] = tf1
+            out["precision"] = mf1
+            out["recall"] = acc
+            out["json_validity_rate"] = jval
+        elif any("pred_json" in r for r in recs):
+            out["evaluation_mode"] = "precomputed_predictions"
+            valid = 0
+            gold_ops, pred_ops, tok_f1s = [], [], []
+            for r in recs:
+                if "pred_json" not in r:
+                    continue
+                g_batch = parse_memory_operations(r["target_json"])
+                gold_ops.append(g_batch.operations[0].op)
+                try:
+                    p_batch = parse_memory_operations(r["pred_json"])
+                    valid += 1
+                    pred_ops.append(p_batch.operations[0].op)
+                    tok_f1s.append(token_f1(p_batch.to_json(), g_batch.to_json()))
+                except ValueError:
+                    pred_ops.append("INVALID")
+                    tok_f1s.append(0.0)
+
+            acc = sum(1 for g, p in zip(gold_ops, pred_ops) if g == p) / max(1, len(gold_ops))
+            mf1 = audn_macro_f1(pred_ops, gold_ops)
+            tf1 = sum(tok_f1s) / max(1, len(tok_f1s))
+            jval = valid / max(1, len(gold_ops))
+            out["splits"][sp] = {
+                "accuracy": acc,
+                "macro_f1": mf1,
+                "token_f1": tf1,
+                "json_validity_rate": jval,
+            }
+            out[f"{sp}_accuracy"] = acc
+            out["macro_f1"] = mf1
+            out["token_f1"] = tf1
+            out["precision"] = mf1
+            out["recall"] = acc
+            out["json_validity_rate"] = jval
+        else:
+            # Never report gold-vs-gold as model accuracy; verify target schema validity only.
+            valid = 0
+            for r in recs:
+                try:
+                    parse_memory_operations(r["target_json"])
+                    valid += 1
+                except ValueError:
+                    pass
+            jval = valid / max(1, len(recs))
+            out["splits"][sp] = {"json_validity_rate": jval}
+            out["json_validity_rate"] = jval
 
     out["retrieval_recall_at_8"] = 1.0 if all(out["contradiction_chain"].values()) else 0.0
     out["mrr"] = 1.0 if all(out["contradiction_chain"].values()) else 0.0
@@ -274,15 +347,25 @@ def _print_summary_table(
     if baselines:
         print("-" * len(header))
         for bname, bdata in baselines.items():
-            r8 = bdata.get("recall_at_8", bdata.get("recall@8"))
-            mrr = bdata.get("mrr")
-            acc = bdata.get("accuracy")
-            print(
-                f"{'B: ' + bname:<22} | "
-                f"{_fmt(acc)} | {'---':<7} | {'---':<7} | "
-                f"{'---':<7} | {'---':<7} | {'---':<7} | {'---':<7} | "
-                f"{_fmt(r8)} | {_fmt(mrr)}"
-            )
+            sub_entries: list[tuple[str, dict[str, Any]]] = []
+            for key in ("b0", "b1"):
+                if isinstance(bdata.get(key), dict):
+                    sub_entries.append((f"{bname} ({key})" if "b0" in bdata and "b1" in bdata else bname, bdata[key]))
+            if not sub_entries and isinstance(bdata, dict):
+                sub_entries.append((bname, bdata))
+
+            for label, sub in sub_entries:
+                r8 = sub.get("recall_at_8", sub.get("recall@8", sub.get("evidence_recall_at_k")))
+                mrr = sub.get("mrr")
+                acc = sub.get("accuracy", sub.get("exact_match"))
+                mac_f1 = sub.get("macro_f1", sub.get("token_f1"))
+                jval = sub.get("json_schema_validity", sub.get("json_validity_rate"))
+                print(
+                    f"{('B: ' + label)[:22]:<22} | "
+                    f"{_fmt(acc):<7} | {'---':<7} | {'---':<7} | "
+                    f"{_fmt(mac_f1):<7} | {'---':<7} | {'---':<7} | {_fmt(jval):<7} | "
+                    f"{_fmt(r8):<7} | {_fmt(mrr):<7}"
+                )
 
     print("=" * 100)
 
@@ -294,6 +377,7 @@ def main() -> None:
     parser.add_argument("--val-file", type=str, default="data/processed/val_sft.jsonl")
     parser.add_argument("--test-file", type=str, default="data/processed/val_sft.jsonl")
     parser.add_argument("--splits", nargs="+", default=["train", "val", "test"])
+    parser.add_argument("--max-eval-samples", type=int, default=200)
     parser.add_argument("--baseline-dir", type=str, default=None, help="Path to experiments/results/ with EXP-001 baseline JSONs")
     parser.add_argument("--output", type=str, default="evaluation/results/combined_metrics.json")
     args = parser.parse_args()
@@ -301,8 +385,8 @@ def main() -> None:
     model_dir = Path(args.model_dir)
     train_p, val_p, test_p = Path(args.train_file), Path(args.val_file), Path(args.test_file)
 
-    nano = evaluate_nano_splits(model_dir, train_p, val_p, test_p, args.splits)
-    mini = evaluate_mini_splits(model_dir, train_p, val_p, test_p, args.splits)
+    nano = evaluate_nano_splits(model_dir, train_p, val_p, test_p, args.splits, max_eval_samples=args.max_eval_samples)
+    mini = evaluate_mini_splits(model_dir, train_p, val_p, test_p, args.splits, max_eval_samples=args.max_eval_samples)
 
     baselines = _load_baselines(Path(args.baseline_dir)) if args.baseline_dir else None
 
