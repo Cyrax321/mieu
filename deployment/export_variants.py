@@ -5,10 +5,18 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+
+# Pure PyTorch/ONNX export: prevent transformers from loading broken/unused TF/Flax backends.
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+os.environ.setdefault("USE_FLAX", "0")
+os.environ.setdefault("TRANSFORMERS_NO_FLAX", "1")
+os.environ.setdefault("USE_TORCH", "1")
 
 from deployment.export_onnx import export_memgate_to_onnx
 
