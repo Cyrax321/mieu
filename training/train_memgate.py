@@ -63,19 +63,45 @@ def calibrate_admission_threshold(
 
 @torch.inference_mode()
 def precompute_teacher_cls(
-    model: MemGateModel, loader: DataLoader, device: str
+    model: MemGateModel,
+    loader: DataLoader,
+    device: str,
+    use_fp16: bool = True,
+    cache_path: Path | None = None,
 ) -> torch.Tensor:
     """Precompute frozen pretrained 768-d CLS embeddings indexed by dataset row."""
-    model.eval()
+    from training._accel import create_progress_bar, gpu_vram_str
+
     n_samples = len(loader.dataset)
     hidden_size = model.config.hidden_size
+    if cache_path is not None and cache_path.exists():
+        try:
+            cached = torch.load(cache_path, map_location="cpu")
+            if isinstance(cached, torch.Tensor) and tuple(cached.shape) == (n_samples, hidden_size):
+                print(f"[MIEU-M1-Nano] Loaded cached teacher CLS embeddings -> {cache_path}")
+                return cached
+        except Exception:
+            pass
+
+    model.eval()
     teacher_cls = torch.zeros((n_samples, hidden_size), dtype=torch.float16)
+    use_amp = str(device).startswith("cuda") and use_fp16
+    pbar = create_progress_bar(len(loader), "Precomputing Teacher CLS")
     for batch in loader:
-        cls_emb = model.encode_pooled(
-            batch["input_ids"].to(device, non_blocking=True),
-            batch["attention_mask"].to(device, non_blocking=True),
-        )
+        with torch.amp.autocast("cuda", enabled=use_amp, dtype=torch.float16):
+            cls_emb = model.encode_pooled(
+                batch["input_ids"].to(device, non_blocking=True),
+                batch["attention_mask"].to(device, non_blocking=True),
+            )
         teacher_cls[batch["indices"]] = cls_emb.half().cpu()
+        if pbar is not None:
+            pbar.update(1)
+            pbar.set_postfix(vram=gpu_vram_str())
+    if pbar is not None:
+        pbar.close()
+    if cache_path is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(teacher_cls, cache_path)
     model.train()
     return teacher_cls
 
@@ -87,7 +113,7 @@ def extract_phase_b_features(
     tokenizer: Any,
     device: str,
     max_length: int = 1024,
-    batch_size: int = 64,
+    batch_size: int = 128,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Extract REAL [salience_logit, max_dense_sim, max_conflict_prob, sim_gap] from Phase-A model (batched)."""
     from training._accel import create_progress_bar, gpu_vram_str
@@ -303,7 +329,7 @@ def main() -> None:
     collator = make_memgate_collator(tokenizer, gate_cfg["max_seq_length"], pad_to_multiple_of=8)
 
     precomp_loader = DataLoader(
-        train_ds, batch_size=train_cfg["micro_batch_size"] * 2, shuffle=False,
+        train_ds, batch_size=train_cfg["micro_batch_size"] * 4, shuffle=False,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
@@ -316,10 +342,13 @@ def main() -> None:
     from training._accel import (
         cast_trainable_params_fp32,
         create_progress_bar,
+        enable_cuda_fast_math,
         gpu_vram_str,
         make_fused_adamw,
         update_metrics_json,
     )
+
+    enable_cuda_fast_math()
 
     model = cast_trainable_params_fp32(
         MemGateModel(
@@ -339,9 +368,22 @@ def main() -> None:
         )
     ).to(device)
 
+    out_dir = Path(train_cfg["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+
     use_anchor = gate_cfg.get("use_embedding_anchor", True)
     anchor_weight = gate_cfg.get("anchor_weight", 0.25) if use_anchor else 0.0
-    teacher_cls_tensor = precompute_teacher_cls(model, precomp_loader, device) if use_anchor else None
+    teacher_cls_tensor = (
+        precompute_teacher_cls(
+            model,
+            precomp_loader,
+            device,
+            use_fp16=use_fp16,
+            cache_path=out_dir / "teacher_cls.pt",
+        )
+        if use_anchor
+        else None
+    )
 
     loss_fn = MemGateMultiTaskLoss(
         focal_alpha=gate_cfg["focal_alpha"],
@@ -368,8 +410,6 @@ def main() -> None:
     )
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
 
-    out_dir = Path(train_cfg["output_dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
     start_epoch = 0
     global_step = 0
 
@@ -468,9 +508,9 @@ def main() -> None:
                         ckpt_dir / "trainer_state.pt",
                     )
 
-                if args.max_steps > 0 and global_step >= args.max_steps:
+                if global_step >= total_steps or (args.max_steps > 0 and global_step >= args.max_steps):
                     break
-        if args.max_steps > 0 and global_step >= args.max_steps:
+        if global_step >= total_steps or (args.max_steps > 0 and global_step >= args.max_steps):
             break
 
     if pbar is not None:

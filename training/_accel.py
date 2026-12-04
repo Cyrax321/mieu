@@ -8,6 +8,21 @@ from pathlib import Path
 from typing import Any
 
 
+def enable_cuda_fast_math() -> None:
+    """Enable T4/Ampere Tensor Core speedups & cuDNN benchmarking when CUDA is active."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = True
+    torch.backends.cudnn.benchmark = True
+    try:
+        torch.set_float32_matmul_precision("high")
+    except Exception:
+        pass
+
+
 def cast_trainable_params_fp32(model: Any) -> Any:
     """Ensure all trainable parameters (e.g. LoRA / encoder weights) are FP32 for GradScaler."""
     for p in model.parameters():

@@ -90,10 +90,13 @@ def main() -> None:
     from training._accel import (
         cast_trainable_params_fp32,
         create_progress_bar,
+        enable_cuda_fast_math,
         gpu_vram_str,
         make_fused_adamw,
         update_metrics_json,
     )
+
+    enable_cuda_fast_math()
 
     if hw_cfg.get("gradient_checkpointing", False):
         model.gradient_checkpointing_enable()

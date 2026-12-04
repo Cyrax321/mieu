@@ -152,10 +152,13 @@ def main() -> None:
     from training._accel import (
         cast_trainable_params_fp32,
         create_progress_bar,
+        enable_cuda_fast_math,
         gpu_vram_str,
         make_fused_adamw,
         update_metrics_json,
     )
+
+    enable_cuda_fast_math()
 
     model, ref_model = load_dpo_model_and_ref(args.sft_checkpoint, dpo_cfg, dtype, device)
     model = cast_trainable_params_fp32(model)
@@ -171,8 +174,10 @@ def main() -> None:
         lr=dpo_cfg["learning_rate"],
         weight_decay=dpo_cfg.get("weight_decay", 0.01),
     )
-    grad_accum = dpo_cfg["gradient_accumulation_steps"]
-    total_steps = max(1, (len(records) // grad_accum) * dpo_cfg["epochs"])
+    micro_bs = max(1, int(dpo_cfg.get("micro_batch_size", 4)))
+    grad_accum = max(1, int(dpo_cfg.get("gradient_accumulation_steps", 8)))
+    n_batches = (len(records) + micro_bs - 1) // micro_bs
+    total_steps = max(1, (n_batches // grad_accum) * dpo_cfg["epochs"])
     if args.max_steps > 0:
         total_steps = min(total_steps, args.max_steps)
     scheduler = get_cosine_schedule_with_warmup(
@@ -187,13 +192,34 @@ def main() -> None:
     t_start = time.perf_counter()
     model.train()
     pbar = create_progress_bar(total_steps, "MIEU-M1-Mini DPO")
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+
+    def _collate_dpo_side(seqs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        max_len = max(s[0].size(1) for s in seqs)
+        if max_len % 8 != 0:
+            max_len = ((max_len + 7) // 8) * 8
+        ids_b, mask_b, lbl_b = [], [], []
+        for s_ids, s_mask, s_lbl in seqs:
+            pad_n = max_len - s_ids.size(1)
+            if pad_n > 0:
+                ids_b.append(torch.cat([s_ids[0], torch.full((pad_n,), pad_id, dtype=torch.long)]))
+                mask_b.append(torch.cat([s_mask[0], torch.zeros(pad_n, dtype=torch.long)]))
+                lbl_b.append(torch.cat([s_lbl[0], torch.full((pad_n,), -100, dtype=torch.long)]))
+            else:
+                ids_b.append(s_ids[0])
+                mask_b.append(s_mask[0])
+                lbl_b.append(s_lbl[0])
+        return torch.stack(ids_b), torch.stack(mask_b), torch.stack(lbl_b)
 
     for epoch in range(dpo_cfg["epochs"]):
         random.shuffle(records)
         optimizer.zero_grad()
-        for step, rec in enumerate(records):
-            c_ids, c_mask, c_lbl = encode_pair(tokenizer, rec, "chosen", dpo_cfg["max_seq_length"])
-            r_ids, r_mask, r_lbl = encode_pair(tokenizer, rec, "rejected", dpo_cfg["max_seq_length"])
+        for step_idx, b_start in enumerate(range(0, len(records), micro_bs)):
+            chunk = records[b_start : b_start + micro_bs]
+            c_seqs = [encode_pair(tokenizer, r, "chosen", dpo_cfg["max_seq_length"], pad_to_multiple_of=1) for r in chunk]
+            r_seqs = [encode_pair(tokenizer, r, "rejected", dpo_cfg["max_seq_length"], pad_to_multiple_of=1) for r in chunk]
+            c_ids, c_mask, c_lbl = _collate_dpo_side(c_seqs)
+            r_ids, r_mask, r_lbl = _collate_dpo_side(r_seqs)
             c_ids, c_mask, c_lbl = (
                 c_ids.to(device, non_blocking=True),
                 c_mask.to(device, non_blocking=True),
@@ -230,7 +256,7 @@ def main() -> None:
                 loss = losses["total_loss"] / grad_accum
 
             scaler.scale(loss).backward()
-            if (step + 1) % grad_accum == 0:
+            if (step_idx + 1) % grad_accum == 0:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), dpo_cfg["max_grad_norm"])
                 scaler.step(optimizer)
