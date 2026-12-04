@@ -90,7 +90,7 @@ def load_causal_tokenizer(
     model_or_path: str | Path,
     default_backbone: str = "Qwen/Qwen3-0.6B",
 ):
-    """Load tokenizer from checkpoint dir, falling back to adapter base_model or default_backbone."""
+    """Load tokenizer from checkpoint dir, falling back to adapter base_model or Qwen/Qwen3-0.6B."""
     import json
     from transformers import AutoTokenizer
 
@@ -98,17 +98,32 @@ def load_causal_tokenizer(
     try:
         tok = AutoTokenizer.from_pretrained(str(model_or_path))
     except (ValueError, OSError):
-        fallback = default_backbone
+        candidates: list[str] = []
         adapter_cfg = path / "adapter_config.json"
         if adapter_cfg.exists():
             try:
                 base_name = json.loads(adapter_cfg.read_text(encoding="utf-8")).get("base_model_name_or_path")
                 if base_name:
-                    fallback = str(base_name)
+                    candidates.append(str(base_name))
             except (json.JSONDecodeError, OSError):
                 pass
-        print(f"[MemCore] Checkpoint tokenizer incomplete at {path}; loading from {fallback}")
-        tok = AutoTokenizer.from_pretrained(fallback)
+        for cand in (default_backbone, "Qwen/Qwen3-0.6B"):
+            if cand and str(cand) != str(model_or_path) and str(cand) not in candidates:
+                candidates.append(str(cand))
+
+        last_err: Exception | None = None
+        tok = None
+        for fallback in candidates:
+            if fallback == str(model_or_path):
+                continue
+            try:
+                print(f"[MemCore] Checkpoint tokenizer incomplete at {path}; loading from {fallback}")
+                tok = AutoTokenizer.from_pretrained(fallback)
+                break
+            except (ValueError, OSError) as exc:
+                last_err = exc
+        if tok is None:
+            raise last_err if last_err is not None else RuntimeError(f"Failed to load tokenizer from {model_or_path}")
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return tok
