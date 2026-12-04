@@ -138,7 +138,10 @@ def main() -> None:
 
     use_grad_ckpt = bool(train_cfg.get("gradient_checkpointing", hw_cfg.get("gradient_checkpointing", False)))
     if use_grad_ckpt:
-        model.gradient_checkpointing_enable()
+        try:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        except TypeError:
+            model.gradient_checkpointing_enable()
         model.config.use_cache = False
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
@@ -175,7 +178,7 @@ def main() -> None:
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0), **loader_kwargs,
     )
-    val_bs = min(8, max(1, int(train_cfg["micro_batch_size"])))
+    val_bs = min(4, max(1, int(train_cfg["micro_batch_size"])))
     val_sampler = BucketedBatchSampler(
         val_ds.lengths, batch_size=val_bs, seed=hw_cfg["seed"]
     )
