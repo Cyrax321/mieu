@@ -60,7 +60,6 @@ class MemGateModel(nn.Module):
             self.encoder = AutoModel.from_pretrained(
                 config.backbone,
                 attn_implementation=config.attn_implementation,
-                reference_compile=config.reference_compile,
             )
 
         self.dropout = nn.Dropout(config.projection_dropout)

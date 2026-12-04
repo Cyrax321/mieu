@@ -52,7 +52,7 @@ class HFDenseEmbedder:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(
-            model_name, attn_implementation="sdpa", reference_compile=False
+            model_name, attn_implementation="sdpa"
         ).to(self.device)
         self.model.eval()
         self.dim = 768
@@ -294,6 +294,113 @@ def evaluate_b0_locomo(
     return res
 
 
+def evaluate_b0_longmemeval_s(
+    samples: list[dict[str, Any]],
+    embed_fn,
+    vector_dim: int,
+    answerer: Answerer | None = None,
+    top_k: int = 8,
+) -> dict[str, Any]:
+    """Run Baseline B0 (Raw-Session Hybrid or BM25-only Retrieval) on LongMemEval-S."""
+    ingest_lats: list[float] = []
+    query_lats: list[float] = []
+    retrieved_tokens: list[int] = []
+    r1s, r5s, r8s, r10s, p5s, mrrs, maps, ndcg10s = [], [], [], [], [], [], [], []
+    ans_sub_ems: list[float] = []
+    f1s, ems, sub_ems = [], [], []
+
+    for sample in samples:
+        store = SQLiteMemoryStore(":memory:", vector_dim=vector_dim)
+        sessions = sample.get("haystack_sessions") or []
+        sess_ids = sample.get("haystack_session_ids") or [f"sess_{i}" for i in range(len(sessions))]
+        sess_dates = sample.get("haystack_dates") or []
+
+        for idx, sess in enumerate(sessions):
+            sid = str(sess_ids[idx]) if idx < len(sess_ids) else f"sess_{idx}"
+            raw_dt = str(sess_dates[idx]) if idx < len(sess_dates) else "2025-01-01"
+            ts = raw_dt[:10]
+            if isinstance(sess, list):
+                sess_text = "\n".join(
+                    f"{t.get('role', 'user')}: {t.get('content', '')}" if isinstance(t, dict) else str(t)
+                    for t in sess
+                )
+            else:
+                sess_text = str(sess)
+            if not sess_text.strip():
+                continue
+
+            t0 = time.perf_counter()
+            emb = embed_fn(sess_text) if embed_fn is not None else None
+            store.add_atom(
+                MemoryAtom(
+                    entity="session",
+                    relation=sid,
+                    value=sess_text,
+                    t_valid=ts,
+                    source_turn_id=sid,
+                ),
+                embedding=emb,
+            )
+            ingest_lats.append((time.perf_counter() - t0) * 1000.0)
+
+        q = str(sample.get("question", ""))
+        gold = str(sample.get("answer", ""))
+        gold_ev = {str(x) for x in (sample.get("answer_session_ids") or []) if str(x)}
+
+        t0 = time.perf_counter()
+        q_emb = embed_fn(q) if embed_fn is not None else None
+        retrieved_atoms = store.retrieve(
+            query=q, query_embedding=q_emb, top_k=max(top_k, 10), include_superseded=True
+        )
+        mems = [
+            f"[ACTIVE since {a.t_valid}] {a.entity} | {a.relation} | {a.value}"
+            for a in retrieved_atoms[:top_k]
+        ]
+        query_lats.append((time.perf_counter() - t0) * 1000.0)
+        retrieved_tokens.append(sum(len(m.split()) for m in mems))
+
+        ret_ids = list(dict.fromkeys(a.source_turn_id for a in retrieved_atoms if a.source_turn_id))
+        if gold_ev:
+            r1s.append(recall_at_k(ret_ids, gold_ev, 1))
+            r5s.append(recall_at_k(ret_ids, gold_ev, 5))
+            r8s.append(recall_at_k(ret_ids, gold_ev, 8))
+            r10s.append(recall_at_k(ret_ids, gold_ev, 10))
+            p5s.append(precision_at_k(ret_ids, gold_ev, 5))
+            mrrs.append(reciprocal_rank(ret_ids, gold_ev))
+            maps.append(average_precision(ret_ids, gold_ev))
+            ndcg10s.append(ndcg_at_k(ret_ids, gold_ev, 10))
+        if gold:
+            ans_sub_ems.append(substring_em(" ".join(mems), gold))
+        if answerer is not None and gold:
+            pred = answerer.answer(q, mems)
+            f1s.append(token_f1(pred, gold))
+            ems.append(exact_match(pred, gold))
+            sub_ems.append(substring_em(pred, gold))
+        store.close()
+
+    res: dict[str, Any] = {
+        "baseline": "B0_bm25_only" if embed_fn is None else "B0_raw_turn_hybrid",
+        "num_questions": len(r1s),
+        "recall_at_1": float(np.mean(r1s)) if r1s else 0.0,
+        "recall_at_5": float(np.mean(r5s)) if r5s else 0.0,
+        "recall_at_8": float(np.mean(r8s)) if r8s else 0.0,
+        "recall_at_10": float(np.mean(r10s)) if r10s else 0.0,
+        "precision_at_5": float(np.mean(p5s)) if p5s else 0.0,
+        "mrr": float(np.mean(mrrs)) if mrrs else 0.0,
+        "map": float(np.mean(maps)) if maps else 0.0,
+        "ndcg_at_10": float(np.mean(ndcg10s)) if ndcg10s else 0.0,
+        "answer_substring_em": float(np.mean(ans_sub_ems)) if ans_sub_ems else 0.0,
+        "avg_retrieved_tokens": float(np.mean(retrieved_tokens)) if retrieved_tokens else 0.0,
+        "ingest_latency": latency_percentiles(ingest_lats),
+        "query_latency": latency_percentiles(query_lats),
+    }
+    if answerer is not None and f1s:
+        res["token_f1"] = float(np.mean(f1s))
+        res["exact_match"] = float(np.mean(ems))
+        res["substring_em"] = float(np.mean(sub_ems))
+    return res
+
+
 def evaluate_b1_locomo(
     convs: list[dict[str, Any]],
     embed_fn,
@@ -407,6 +514,10 @@ def main() -> None:
     else:
         samples = load_longmemeval_s(args.longmemeval_path, max_samples=args.max_samples)
         report["num_samples"] = len(samples)
+        if args.baseline in ("b0", "both"):
+            report["b0"] = evaluate_b0_longmemeval_s(
+                samples, embed_fn, vec_dim, answerer=answerer, top_k=args.top_k
+            )
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
