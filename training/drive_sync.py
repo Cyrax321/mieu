@@ -93,6 +93,7 @@ class DriveSyncManager:
         """Run a subprocess, tee stdout/stderr to logs/<log_name>.log, and sync to Drive."""
         log_file = self.logs_dir / f"{log_name}.log"
         env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONPATH"] = f"src:.{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
 
         with log_file.open("w", encoding="utf-8") as lf:

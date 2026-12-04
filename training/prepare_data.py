@@ -102,7 +102,13 @@ def main() -> None:
         f"ADD={stats.add_ops} | UPDATE={stats.update_ops} | DELETE={stats.delete_ops} | "
         f"DPO_pairs={stats.dpo_pairs} | Verifier_rejections={stats.rejected_by_verifier}"
     )
-    print(f"[prepare_data] Per-source counts: {counts} | Firewall drops: {drops}")
+    source_breakdown = {
+        "multi_session_chat": counts["msc"],
+        "persona-chat": counts["personachat"],
+        "Memalpha-full": counts["memalpha"],
+        "MemSynth": counts["memsynth"],
+    }
+    print(f"[prepare_data] Per-source counts: {source_breakdown} | Firewall drops: {drops}")
 
     train_sft, val_sft = split_by_conversation(all_sft, val_ratio=0.1, seed=args.seed)
     assert not ({r["conv_id"] for r in train_sft} & {r["conv_id"] for r in val_sft}), "Conversation leakage!"
@@ -118,6 +124,30 @@ def main() -> None:
             for rec in data:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print(f"[prepare_data] Wrote {len(data)} records -> {out_dir / name}")
+
+    stats_payload = {
+        "sources": source_breakdown,
+        "firewall_drops": drops,
+        "splits": {
+            "train_sft": len(train_sft),
+            "val_sft": len(val_sft),
+            "train_dpo": len(train_dpo),
+            "val_dpo": len(val_dpo),
+        },
+        "memsynth_stats": {
+            "total_turns": stats.total_turns,
+            "write_turns": stats.write_turns,
+            "noop_chitchat_turns": stats.noop_chitchat_turns,
+            "noop_redundant_turns": stats.noop_redundant_turns,
+            "add_ops": stats.add_ops,
+            "update_ops": stats.update_ops,
+            "delete_ops": stats.delete_ops,
+        },
+    }
+    (out_dir / "dataset_stats.json").write_text(json.dumps(stats_payload, indent=2), encoding="utf-8")
+    logs_dir = Path("logs")
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / "dataset_stats.json").write_text(json.dumps(stats_payload, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
