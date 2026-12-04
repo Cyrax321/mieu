@@ -81,15 +81,20 @@ def compute_sequence_logps(
     labels: torch.Tensor,
     attention_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return (summed_target_logps, mean_nll_loss) for a single-sequence batch."""
+    """Return (summed_target_logps, mean_nll_loss) using active-token fused cross-entropy."""
     logits = model(input_ids=input_ids, attention_mask=attention_mask).logits[:, :-1, :]
     shift_labels = labels[:, 1:]
     loss_mask = shift_labels != -100
-    safe_labels = shift_labels.clamp(min=0)
-    log_probs = F.log_softmax(logits, dim=-1)
-    per_token_logps = torch.gather(log_probs, dim=-1, index=safe_labels.unsqueeze(-1)).squeeze(-1)
-    seq_logps = (per_token_logps * loss_mask).sum(dim=-1)
-    nll = -(per_token_logps * loss_mask).sum() / loss_mask.sum().clamp(min=1)
+    batch_idx, seq_idx = torch.where(loss_mask)
+    seq_logps = logits.new_zeros(shift_labels.size(0), dtype=torch.float32)
+    if batch_idx.numel() > 0:
+        active_logps = -F.cross_entropy(
+            logits[batch_idx, seq_idx].float(),
+            shift_labels[batch_idx, seq_idx],
+            reduction="none",
+        )
+        seq_logps = seq_logps.index_add(0, batch_idx, active_logps)
+    nll = -seq_logps.sum() / loss_mask.sum().clamp(min=1)
     return seq_logps, nll
 
 

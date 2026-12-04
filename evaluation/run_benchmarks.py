@@ -85,25 +85,42 @@ def load_longmemeval_s(
     longmemeval_path: str | Path | None = None,
     max_samples: int = 100,
 ) -> list[dict[str, Any]]:
-    if longmemeval_path and Path(longmemeval_path).exists():
-        data = json.loads(Path(longmemeval_path).read_text(encoding="utf-8"))
-    else:
-        from datasets import load_dataset
+    import gc
 
-        ds = load_dataset("xiaowu0162/longmemeval-cleaned", split="longmemeval_s")
-        data = list(ds)
+    if longmemeval_path and Path(longmemeval_path).exists():
+        raw_text = Path(longmemeval_path).read_text(encoding="utf-8")
+    else:
+        from huggingface_hub import hf_hub_download
+
+        # Download only longmemeval_s_cleaned.json; load_dataset builds all splits including huge longmemeval_m_cleaned.
+        cached_file = hf_hub_download(
+            repo_id="xiaowu0162/longmemeval-cleaned",
+            filename="longmemeval_s_cleaned.json",
+            repo_type="dataset",
+        )
+        raw_text = Path(cached_file).read_text(encoding="utf-8")
+
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        data = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
+    del raw_text
 
     if max_samples <= 0 or len(data) <= max_samples:
+        gc.collect()
         return data
 
     by_type: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in data:
         by_type[str(item.get("question_type", "unknown"))].append(item)
+    del data
 
     sampled: list[dict[str, Any]] = []
     per_type = max(1, max_samples // max(1, len(by_type)))
     for qtype in sorted(by_type):
         sampled.extend(by_type[qtype][:per_type])
+    del by_type
+    gc.collect()
     return sampled[:max_samples]
 
 

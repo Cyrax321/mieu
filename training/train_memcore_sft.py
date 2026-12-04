@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import json
 import random
 import time
@@ -29,6 +30,9 @@ def set_seed(seed: int) -> None:
 
 @torch.inference_mode()
 def evaluate_loss(model, loader: DataLoader, device: str, use_fp16: bool, use_bf16: bool) -> float:
+    if device == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
     model.eval()
     total_loss = 0.0
     count = 0
@@ -44,9 +48,39 @@ def evaluate_loss(model, loader: DataLoader, device: str, use_fp16: bool, use_bf
                 labels=batch["labels"].to(device, non_blocking=True),
             )
         total_loss += float(out.loss.item())
+        del out
         count += 1
     model.train()
+    if device == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
     return total_loss / max(1, count)
+
+
+def _save_latest_checkpoint(
+    out_dir: Path,
+    model,
+    optimizer,
+    scheduler,
+    scaler,
+    epoch: int,
+    global_step: int,
+    best_val_loss: float,
+) -> None:
+    latest_dir = out_dir / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "scaler": scaler.state_dict(),
+            "epoch": epoch,
+            "global_step": global_step,
+            "best_val_loss": best_val_loss,
+        },
+        latest_dir / "trainer_state.pt",
+    )
 
 
 def main() -> None:
@@ -137,8 +171,16 @@ def main() -> None:
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
+    val_est_lengths = [
+        len(r.get("turn_text", "")) + sum(len(str(c)) for c in r.get("candidates", [])) + len(r.get("target_json", ""))
+        for r in val_records
+    ]
+    val_bs = min(4, max(1, int(train_cfg["micro_batch_size"])))
+    val_sampler = BucketedBatchSampler(
+        val_est_lengths, batch_size=val_bs, seed=hw_cfg["seed"]
+    )
     val_loader = DataLoader(
-        val_ds, batch_size=train_cfg["micro_batch_size"] * 2, shuffle=False,
+        val_ds, batch_sampler=val_sampler,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
@@ -183,9 +225,21 @@ def main() -> None:
     if pbar is not None and global_step > 0:
         pbar.update(global_step)
 
+    save_steps = max(1, int(train_cfg.get("save_steps", train_cfg["eval_steps"])))
+    steps_per_epoch = max(1, len(train_loader) // grad_accum)
+
     for epoch in range(start_epoch, train_cfg["epochs"]):
+        if global_step >= total_steps:
+            break
         optimizer.zero_grad()
+        skip_batches = (
+            max(0, global_step - epoch * steps_per_epoch) * grad_accum
+            if epoch == start_epoch and global_step > 0
+            else 0
+        )
         for step, batch in enumerate(train_loader):
+            if step < skip_batches:
+                continue
             with torch.amp.autocast(
                 "cuda",
                 enabled=(use_fp16 or use_bf16),
@@ -199,15 +253,16 @@ def main() -> None:
                 loss = out.loss / grad_accum
 
             scaler.scale(loss).backward()
+            step_loss = float(loss.item() * grad_accum)
+            del out, loss
             if (step + 1) % grad_accum == 0:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg["max_grad_norm"])
                 scaler.step(optimizer)
                 scaler.update()
-                optimizer.zero_grad()
+                optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
                 global_step += 1
-                step_loss = float(loss.item() * grad_accum)
                 step_lr = float(scheduler.get_last_lr()[0])
                 if pbar is not None:
                     pbar.update(1)
@@ -224,7 +279,7 @@ def main() -> None:
                     row = {
                         "epoch": epoch,
                         "step": global_step,
-                        "train_loss": round(float(loss.item() * grad_accum), 4),
+                        "train_loss": round(step_loss, 4),
                         "val_loss": None,
                         "lr": round(float(scheduler.get_last_lr()[0]), 8),
                         "vram_mb": round(vram_mb, 1),
@@ -233,7 +288,20 @@ def main() -> None:
                     history.append(row)
                     print(f"[MemCore-SFT] {row}")
 
-                if global_step % train_cfg["eval_steps"] == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                do_eval = (
+                    global_step % train_cfg["eval_steps"] == 0
+                    or (args.max_steps > 0 and global_step >= args.max_steps)
+                    or global_step >= total_steps
+                )
+                do_save = (global_step % save_steps == 0) or do_eval
+
+                if do_save:
+                    _save_latest_checkpoint(
+                        out_dir, model, optimizer, scheduler, scaler,
+                        epoch, global_step, best_val_loss,
+                    )
+
+                if do_eval:
                     val_loss = evaluate_loss(model, val_loader, device, use_fp16, use_bf16)
                     vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
                     history.append({
@@ -252,32 +320,21 @@ def main() -> None:
                         no_improve_count = 0
                         model.save_pretrained(out_dir / "best")
                         tokenizer.save_pretrained(out_dir / "best")
+                        _save_latest_checkpoint(
+                            out_dir, model, optimizer, scheduler, scaler,
+                            epoch, global_step, best_val_loss,
+                        )
                     else:
                         no_improve_count += 1
-
-                    latest_dir = out_dir / "latest"
-                    latest_dir.mkdir(parents=True, exist_ok=True)
-                    torch.save(
-                        {
-                            "model": model.state_dict(),
-                            "optimizer": optimizer.state_dict(),
-                            "scheduler": scheduler.state_dict(),
-                            "scaler": scaler.state_dict(),
-                            "epoch": epoch,
-                            "global_step": global_step,
-                            "best_val_loss": best_val_loss,
-                        },
-                        latest_dir / "trainer_state.pt",
-                    )
 
                     if no_improve_count >= args.patience:
                         print(f"[MemCore-SFT] Early stopping triggered at step={global_step}")
                         stop_early = True
                         break
 
-                if args.max_steps > 0 and global_step >= args.max_steps:
+                if global_step >= total_steps or (args.max_steps > 0 and global_step >= args.max_steps):
                     break
-        if stop_early or (args.max_steps > 0 and global_step >= args.max_steps):
+        if stop_early or global_step >= total_steps or (args.max_steps > 0 and global_step >= args.max_steps):
             break
 
     if pbar is not None:
