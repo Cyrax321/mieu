@@ -33,9 +33,25 @@ class DriveSyncManager:
                 self.base_dir = Path(local_fallback_root) / drive_root_name / self.run_id
                 self.is_colab_drive = False
 
+        if drive_root:
+            self.is_colab_drive = str(self.base_dir).startswith("/content/drive")
+
         self.logs_dir = Path("logs")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.base_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _copy_if_changed(src: str | Path, dst: str | Path) -> str:
+        """Copy file only if destination is missing, size differs, or source is newer."""
+        src_p, dst_p = Path(src), Path(dst)
+        if dst_p.exists():
+            try:
+                s_st, d_st = src_p.stat(), dst_p.stat()
+                if s_st.st_size == d_st.st_size and d_st.st_mtime >= s_st.st_mtime:
+                    return str(dst_p)
+            except OSError:
+                pass
+        return str(shutil.copy2(src_p, dst_p))
 
     def sync_path(self, src: str | Path, dest_subdir: str | None = None) -> Path:
         """Copy a file or directory into MIEU_Drive_Root/<run_id>/<dest_subdir>."""
@@ -49,11 +65,12 @@ class DriveSyncManager:
                 src_path,
                 dest,
                 dirs_exist_ok=True,
+                copy_function=self._copy_if_changed,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"),
             )
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_path, dest)
+            self._copy_if_changed(src_path, dest)
         return dest
 
     def sync_standard_artifacts(self, include_checkpoints: bool = True) -> dict[str, str]:
