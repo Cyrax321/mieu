@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import shutil
 import subprocess
@@ -100,6 +101,11 @@ def export_mieu_m1_mini_variants(
     tok.save_pretrained(str(fp16_dir))
     base_model.float().save_pretrained(str(fp32_dir))
     tok.save_pretrained(str(fp32_dir))
+    # Free the 2.4 GB FP32 weights from CPU RAM before launching GGUF subprocesses
+    del base_model, tok
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     gguf_status: dict[str, Any] = {"exported": False, "files": [], "error": None}
     llama_dir = Path(llama_cpp_dir)
@@ -156,6 +162,7 @@ def main() -> None:
         (out / "MIEU-M1-Nano" / "manifest.json").write_text(
             json.dumps({"MIEU-M1-Nano": nano_info}, indent=2), encoding="utf-8"
         )
+        gc.collect()
     if Path(args.mini_checkpoint).exists():
         mini_info = export_mieu_m1_mini_variants(
             args.mini_checkpoint, out / "MIEU-M1-Mini", args.llama_cpp_dir
