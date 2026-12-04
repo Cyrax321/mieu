@@ -149,12 +149,21 @@ def main() -> None:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    from training._accel import (
+        cast_trainable_params_fp32,
+        create_progress_bar,
+        gpu_vram_str,
+        make_fused_adamw,
+        update_metrics_json,
+    )
+
     model, ref_model = load_dpo_model_and_ref(args.sft_checkpoint, dpo_cfg, dtype, device)
+    model = cast_trainable_params_fp32(model)
     if hw_cfg.get("gradient_checkpointing", False) and hasattr(model, "gradient_checkpointing_enable"):
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
-
-    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
 
     records = load_jsonl(args.dpo_file)
     optimizer = make_fused_adamw(

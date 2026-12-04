@@ -57,9 +57,12 @@ class MemGateModel(nn.Module):
         else:
             from transformers import AutoModel
 
+            import torch as _torch
+
             self.encoder = AutoModel.from_pretrained(
                 config.backbone,
                 attn_implementation=config.attn_implementation,
+                torch_dtype=_torch.float32,
             )
 
         self.dropout = nn.Dropout(config.projection_dropout)

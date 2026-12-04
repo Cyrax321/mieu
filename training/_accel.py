@@ -8,6 +8,14 @@ from pathlib import Path
 from typing import Any
 
 
+def cast_trainable_params_fp32(model: Any) -> Any:
+    """Ensure all trainable parameters (e.g. LoRA / encoder weights) are FP32 for GradScaler."""
+    for p in model.parameters():
+        if p.requires_grad and p.dtype.is_floating_point:
+            p.data = p.data.float()
+    return model
+
+
 def make_fused_adamw(params: Any, lr: float, weight_decay: float = 0.01):
     """Create AdamW with fused=True on CUDA when supported by PyTorch."""
     import torch

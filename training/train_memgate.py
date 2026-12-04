@@ -257,19 +257,29 @@ def main() -> None:
         persistent_workers=(workers > 0),
     )
 
-    model = MemGateModel(
-        MemGateConfig(
-            backbone=gate_cfg["backbone"],
-            hidden_size=gate_cfg["hidden_size"],
-            embedding_dim=gate_cfg["embedding_dim"],
-            max_seq_length=gate_cfg["max_seq_length"],
-            pooling_mode=gate_cfg.get("pooling_mode", "cls"),
-            use_embedding_proj=gate_cfg.get("use_embedding_proj", True),
-            use_conflict_reranker=gate_cfg.get("use_conflict_reranker", True),
-            use_state_conditioned_gate=gate_cfg.get("use_state_conditioned_gate", True),
-            attn_implementation=gate_cfg.get("attn_implementation", "sdpa"),
-            reference_compile=gate_cfg.get("reference_compile", False),
-            projection_dropout=gate_cfg["projection_dropout"],
+    from training._accel import (
+        cast_trainable_params_fp32,
+        create_progress_bar,
+        gpu_vram_str,
+        make_fused_adamw,
+        update_metrics_json,
+    )
+
+    model = cast_trainable_params_fp32(
+        MemGateModel(
+            MemGateConfig(
+                backbone=gate_cfg["backbone"],
+                hidden_size=gate_cfg["hidden_size"],
+                embedding_dim=gate_cfg["embedding_dim"],
+                max_seq_length=gate_cfg["max_seq_length"],
+                pooling_mode=gate_cfg.get("pooling_mode", "cls"),
+                use_embedding_proj=gate_cfg.get("use_embedding_proj", True),
+                use_conflict_reranker=gate_cfg.get("use_conflict_reranker", True),
+                use_state_conditioned_gate=gate_cfg.get("use_state_conditioned_gate", True),
+                attn_implementation=gate_cfg.get("attn_implementation", "sdpa"),
+                reference_compile=gate_cfg.get("reference_compile", False),
+                projection_dropout=gate_cfg["projection_dropout"],
+            )
         )
     ).to(device)
 
@@ -287,8 +297,6 @@ def main() -> None:
         w_retrieval=train_cfg["loss_weights"]["retrieval_infonce"],
         anchor_weight=anchor_weight,
     )
-
-    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
 
     optimizer = make_fused_adamw(
         [p for n, p in model.named_parameters() if not n.startswith("state_gate_head")],

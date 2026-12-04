@@ -87,9 +87,19 @@ def main() -> None:
         torch_dtype=model_dtype,
         attn_implementation=hw_cfg.get("attn_implementation", "sdpa"),
     )
+    from training._accel import (
+        cast_trainable_params_fp32,
+        create_progress_bar,
+        gpu_vram_str,
+        make_fused_adamw,
+        update_metrics_json,
+    )
+
     if hw_cfg.get("gradient_checkpointing", False):
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
 
     if train_cfg.get("use_lora", False):
         from peft import LoraConfig, get_peft_model
@@ -104,7 +114,7 @@ def main() -> None:
         model = get_peft_model(model, lora_cfg)
         model.print_trainable_parameters()
 
-    model.to(device)
+    model = cast_trainable_params_fp32(model).to(device)
 
     train_ds = MemCoreSFTDataset(load_jsonl(args.train_file), tokenizer, train_cfg["max_seq_length"])
     val_ds = MemCoreSFTDataset(load_jsonl(args.val_file), tokenizer, train_cfg["max_seq_length"])
@@ -120,8 +130,6 @@ def main() -> None:
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
-
-    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
 
     optimizer = make_fused_adamw(
         [p for p in model.parameters() if p.requires_grad],
