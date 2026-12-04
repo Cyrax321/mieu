@@ -124,41 +124,115 @@ def main() -> None:
     parser.add_argument("--output", type=str, default="data/processed/vodpo_pairs.jsonl")
     parser.add_argument("--max-samples", type=int, default=3000)
     parser.add_argument("--num-rollouts", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=8)
     args = parser.parse_args()
 
+    import gc
+    import sys
     import torch
+
+    try:
+        from tqdm.auto import tqdm
+    except ImportError:
+        tqdm = None
 
     engine = MemCoreEngine(
         args.sft_checkpoint,
         MemCoreConfig(backbone=args.sft_checkpoint, max_new_tokens=320, temperature=0.7),
     )
+    engine.tokenizer.padding_side = "left"
+    if engine.tokenizer.pad_token is None:
+        engine.tokenizer.pad_token = engine.tokenizer.eos_token
+    if hasattr(engine.model, "config"):
+        engine.model.config.use_cache = True
+
     records = load_jsonl(args.sft_file)[: args.max_samples]
     pairs: list[dict[str, Any]] = []
+    oom_err = getattr(torch.cuda, "OutOfMemoryError", RuntimeError)
+    current_bs = max(1, args.batch_size)
+    idx = 0
+    pbar = (
+        tqdm(total=len(records), desc="VO-DPO Rollouts", mininterval=1.0, dynamic_ncols=True, file=sys.stdout)
+        if tqdm is not None
+        else None
+    )
 
-    for rec in records:
-        cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
-        prompt = engine._render_prompt(rec["turn_text"], rec["timestamp"], cands)
-        inputs = engine.tokenizer(
-            prompt, return_tensors="pt", truncation=True, max_length=engine.config.max_seq_length
-        ).to(engine.device)
-        with torch.inference_mode():
-            gen_ids = engine.model.generate(
-                **inputs,
-                max_new_tokens=320,
-                do_sample=True,
-                temperature=0.7,
-                top_p=0.9,
-                num_return_sequences=args.num_rollouts,
-                pad_token_id=engine.tokenizer.pad_token_id,
-            )
-        p_len = inputs["input_ids"].shape[1]
-        raws = [
-            engine.tokenizer.decode(row[p_len:], skip_special_tokens=True).strip()
-            for row in gen_ids
-        ]
-        pair = build_vodpo_pair(rec, raws)
-        if pair is not None:
-            pairs.append(pair)
+    while idx < len(records):
+        chunk = records[idx : idx + current_bs]
+        prompts = []
+        for rec in chunk:
+            cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
+            prompts.append(engine._render_prompt(rec["turn_text"], rec["timestamp"], cands))
+
+        try:
+            try:
+                inputs = engine.tokenizer(
+                    prompts,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=engine.config.max_seq_length,
+                    pad_to_multiple_of=8,
+                )
+            except TypeError:
+                inputs = engine.tokenizer(
+                    prompts,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=engine.config.max_seq_length,
+                )
+            inputs = {k: v.to(engine.device, non_blocking=True) for k, v in inputs.items()}
+
+            with torch.inference_mode(), torch.amp.autocast(
+                "cuda", enabled=(engine.device == "cuda"), dtype=torch.float16
+            ):
+                gen_ids = engine.model.generate(
+                    **inputs,
+                    max_new_tokens=320,
+                    do_sample=True,
+                    temperature=0.7,
+                    top_p=0.9,
+                    num_return_sequences=args.num_rollouts,
+                    pad_token_id=engine.tokenizer.pad_token_id,
+                )
+
+            p_len = inputs["input_ids"].shape[1]
+            for b_i, rec in enumerate(chunk):
+                start_r = b_i * args.num_rollouts
+                end_r = start_r + args.num_rollouts
+                raws = [
+                    engine.tokenizer.decode(row[p_len:], skip_special_tokens=True).strip()
+                    for row in gen_ids[start_r:end_r]
+                ]
+                pair = build_vodpo_pair(rec, raws)
+                if pair is not None:
+                    pairs.append(pair)
+
+            idx += len(chunk)
+            if pbar is not None:
+                vram = (
+                    f"{torch.cuda.memory_allocated() / (1024**3):.2f}/15.0GB"
+                    if torch.cuda.is_available()
+                    else "CPU"
+                )
+                pbar.update(len(chunk))
+                pbar.set_postfix(bs=current_bs, pairs=len(pairs), vram=vram)
+        except Exception as exc:
+            is_oom = isinstance(exc, oom_err) or "out of memory" in str(exc).lower()
+            if not is_oom:
+                raise
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if current_bs > 1:
+                current_bs = max(1, current_bs // 2)
+                print(f"[generate_vodpo_pairs] CUDA OOM — retrying with batch_size={current_bs}")
+            else:
+                raise
+
+    if pbar is not None:
+        pbar.close()
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
