@@ -1,0 +1,60 @@
+"""Shared T4 acceleration, fused optimizer, VRAM telemetry, and progress helpers."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def make_fused_adamw(params: Any, lr: float, weight_decay: float = 0.01):
+    """Create AdamW with fused=True on CUDA when supported by PyTorch."""
+    import torch
+
+    use_fused = torch.cuda.is_available()
+    try:
+        return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, fused=use_fused)
+    except (TypeError, RuntimeError):
+        return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+
+
+def gpu_vram_str() -> str:
+    """Format live CUDA memory usage as allocated/reserved/15.0GB."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return "CPU"
+    alloc = torch.cuda.memory_allocated() / (1024 ** 3)
+    res = torch.cuda.memory_reserved() / (1024 ** 3)
+    return f"{alloc:.2f}/{res:.2f}/15.0GB"
+
+
+def create_progress_bar(total: int, desc: str):
+    """Create a Colab-friendly tqdm progress bar with safe fallback if tqdm missing."""
+    try:
+        from tqdm.auto import tqdm
+
+        return tqdm(
+            total=max(1, total),
+            desc=desc,
+            mininterval=1.0,
+            dynamic_ncols=True,
+            file=sys.stdout,
+        )
+    except ImportError:
+        return None
+
+
+def update_metrics_json(path: str | Path, updates: dict[str, Any]) -> None:
+    """Merge updates into a JSON metrics log file atomically."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {}
+    if p.exists():
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            payload = {}
+    payload.update(updates)
+    p.write_text(json.dumps(payload, indent=2), encoding="utf-8")

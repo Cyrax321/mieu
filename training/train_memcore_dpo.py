@@ -76,10 +76,13 @@ def load_dpo_model_and_ref(
 
 
 def compute_sequence_logps(
-    model, input_ids: torch.Tensor, labels: torch.Tensor
+    model,
+    input_ids: torch.Tensor,
+    labels: torch.Tensor,
+    attention_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (summed_target_logps, mean_nll_loss) for a single-sequence batch."""
-    logits = model(input_ids=input_ids).logits[:, :-1, :]
+    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits[:, :-1, :]
     shift_labels = labels[:, 1:]
     loss_mask = shift_labels != -100
     safe_labels = shift_labels.clamp(min=0)
@@ -90,7 +93,9 @@ def compute_sequence_logps(
     return seq_logps, nll
 
 
-def encode_pair(tokenizer, rec: dict, target_key: str, max_len: int) -> tuple[torch.Tensor, torch.Tensor]:
+def encode_pair(
+    tokenizer, rec: dict, target_key: str, max_len: int, pad_to_multiple_of: int = 8
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
     p_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands)
     f_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands, target_json=rec[target_key])
@@ -105,8 +110,16 @@ def encode_pair(tokenizer, rec: dict, target_key: str, max_len: int) -> tuple[to
     labels = list(f_ids)
     for i in range(min(len(p_ids), len(labels))):
         labels[i] = -100
+    attn = [1] * len(f_ids)
+    if pad_to_multiple_of > 1 and len(f_ids) % pad_to_multiple_of != 0:
+        pad_n = pad_to_multiple_of - (len(f_ids) % pad_to_multiple_of)
+        pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+        f_ids = f_ids + [pad_id] * pad_n
+        labels = labels + [-100] * pad_n
+        attn = attn + [0] * pad_n
     return (
         torch.tensor([f_ids], dtype=torch.long),
+        torch.tensor([attn], dtype=torch.long),
         torch.tensor([labels], dtype=torch.long),
     )
 
@@ -141,9 +154,13 @@ def main() -> None:
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
 
+    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
+
     records = load_jsonl(args.dpo_file)
-    optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad], lr=dpo_cfg["learning_rate"]
+    optimizer = make_fused_adamw(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=dpo_cfg["learning_rate"],
+        weight_decay=dpo_cfg.get("weight_decay", 0.01),
     )
     grad_accum = dpo_cfg["gradient_accumulation_steps"]
     total_steps = max(1, (len(records) // grad_accum) * dpo_cfg["epochs"])
@@ -160,28 +177,37 @@ def main() -> None:
     history = []
     t_start = time.perf_counter()
     model.train()
+    pbar = create_progress_bar(total_steps, "MIEU-M1-Mini DPO")
 
     for epoch in range(dpo_cfg["epochs"]):
         random.shuffle(records)
         optimizer.zero_grad()
         for step, rec in enumerate(records):
-            c_ids, c_lbl = encode_pair(tokenizer, rec, "chosen", dpo_cfg["max_seq_length"])
-            r_ids, r_lbl = encode_pair(tokenizer, rec, "rejected", dpo_cfg["max_seq_length"])
-            c_ids, c_lbl = c_ids.to(device), c_lbl.to(device)
-            r_ids, r_lbl = r_ids.to(device), r_lbl.to(device)
+            c_ids, c_mask, c_lbl = encode_pair(tokenizer, rec, "chosen", dpo_cfg["max_seq_length"])
+            r_ids, r_mask, r_lbl = encode_pair(tokenizer, rec, "rejected", dpo_cfg["max_seq_length"])
+            c_ids, c_mask, c_lbl = (
+                c_ids.to(device, non_blocking=True),
+                c_mask.to(device, non_blocking=True),
+                c_lbl.to(device, non_blocking=True),
+            )
+            r_ids, r_mask, r_lbl = (
+                r_ids.to(device, non_blocking=True),
+                r_mask.to(device, non_blocking=True),
+                r_lbl.to(device, non_blocking=True),
+            )
 
             with torch.amp.autocast("cuda", enabled=use_fp16, dtype=torch.float16):
-                pi_c, c_nll = compute_sequence_logps(model, c_ids, c_lbl)
-                pi_r, _ = compute_sequence_logps(model, r_ids, r_lbl)
+                pi_c, c_nll = compute_sequence_logps(model, c_ids, c_lbl, c_mask)
+                pi_r, _ = compute_sequence_logps(model, r_ids, r_lbl, r_mask)
 
                 with torch.no_grad():
                     if ref_model is None:
                         with model.disable_adapter():
-                            ref_c, _ = compute_sequence_logps(model, c_ids, c_lbl)
-                            ref_r, _ = compute_sequence_logps(model, r_ids, r_lbl)
+                            ref_c, _ = compute_sequence_logps(model, c_ids, c_lbl, c_mask)
+                            ref_r, _ = compute_sequence_logps(model, r_ids, r_lbl, r_mask)
                     else:
-                        ref_c, _ = compute_sequence_logps(ref_model, c_ids, c_lbl)
-                        ref_r, _ = compute_sequence_logps(ref_model, r_ids, r_lbl)
+                        ref_c, _ = compute_sequence_logps(ref_model, c_ids, c_lbl, c_mask)
+                        ref_r, _ = compute_sequence_logps(ref_model, r_ids, r_lbl, r_mask)
 
                 losses = dpo_with_sft_loss(
                     pi_c,
@@ -204,7 +230,16 @@ def main() -> None:
                 scheduler.step()
                 global_step += 1
 
-                if global_step % 20 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                if pbar is not None:
+                    pbar.update(1)
+                    pbar.set_postfix(
+                        dpo_loss=f"{float(losses['dpo_loss'].item()):.4f}",
+                        r_acc=f"{float(losses['reward_accuracy'].item()):.2f}",
+                        pct=f"{100.0 * global_step / max(1, total_steps):.1f}%",
+                        vram=gpu_vram_str(),
+                    )
+
+                if global_step == 1 or global_step % 5 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
                     vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
                     row = {
                         "epoch": epoch,
@@ -221,6 +256,8 @@ def main() -> None:
         if args.max_steps > 0 and global_step >= args.max_steps:
             break
 
+    if pbar is not None:
+        pbar.close()
     final_dir = out_dir / "final"
     final_dir.mkdir(parents=True, exist_ok=True)
     for stale in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
@@ -238,6 +275,13 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+    update_metrics_json(
+        "logs/metrics_mini.json",
+        {
+            "model": "MIEU-M1-Mini",
+            "dpo_history": history,
+        },
+    )
     print(f"[MemCore-DPO] Saved merged SFT+DPO checkpoint -> {final_dir}")
 
 

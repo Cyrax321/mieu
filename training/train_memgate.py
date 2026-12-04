@@ -194,12 +194,19 @@ def train_phase_b_state_gate(
     sg_tau, sg_m = calibrate_admission_threshold(
         val_sg_probs, val_labels.numpy(), target_recall=0.97
     )
+    sg_preds = (val_sg_probs >= sg_tau).astype(np.int64)
+    sg_y = val_labels.numpy().astype(np.int64)
+    val_acc = float((sg_preds == sg_y).mean()) if len(sg_y) else 0.0
+    p_val, r_val = sg_m["precision"], sg_m["recall"]
+    sg_f1 = (2.0 * p_val * r_val / (p_val + r_val)) if (p_val + r_val) > 0 else 0.0
     metrics = {
         "salience_threshold": sal_tau,
         "salience_skip_rate": sal_m["skip_rate"],
         "calibrated_threshold": sg_tau,
-        "state_gate_recall": sg_m["recall"],
-        "state_gate_precision": sg_m["precision"],
+        "state_gate_recall": r_val,
+        "state_gate_precision": p_val,
+        "state_gate_f1": sg_f1,
+        "val_accuracy": val_acc,
         "state_gate_skip_rate": sg_m["skip_rate"],
     }
     return sal_tau, sg_tau, metrics
@@ -237,15 +244,17 @@ def main() -> None:
     val_records = load_jsonl(args.val_file)
 
     train_ds = MemGateDataset(train_records, tokenizer, gate_cfg["max_seq_length"])
-    collator = make_memgate_collator(tokenizer, gate_cfg["max_seq_length"])
+    collator = make_memgate_collator(tokenizer, gate_cfg["max_seq_length"], pad_to_multiple_of=8)
 
     precomp_loader = DataLoader(
         train_ds, batch_size=train_cfg["micro_batch_size"] * 2, shuffle=False,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+        persistent_workers=(workers > 0),
     )
     train_loader = DataLoader(
         train_ds, batch_size=train_cfg["micro_batch_size"], shuffle=True,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+        persistent_workers=(workers > 0),
     )
 
     model = MemGateModel(
@@ -279,7 +288,9 @@ def main() -> None:
         anchor_weight=anchor_weight,
     )
 
-    optimizer = torch.optim.AdamW(
+    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
+
+    optimizer = make_fused_adamw(
         [p for n, p in model.named_parameters() if not n.startswith("state_gate_head")],
         lr=train_cfg["learning_rate"],
         weight_decay=train_cfg["weight_decay"],
@@ -311,6 +322,9 @@ def main() -> None:
     history: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     model.train()
+    pbar = create_progress_bar(total_steps, "MIEU-M1-Nano Phase A")
+    if pbar is not None and global_step > 0:
+        pbar.update(global_step)
 
     for epoch in range(start_epoch, train_cfg["epochs"]):
         optimizer.zero_grad()
@@ -350,15 +364,25 @@ def main() -> None:
                 optimizer.zero_grad()
                 scheduler.step()
                 global_step += 1
+                step_loss = float(loss.item() * grad_accum)
+                step_lr = float(scheduler.get_last_lr()[0])
+                if pbar is not None:
+                    pbar.update(1)
+                    pbar.set_postfix(
+                        loss=f"{step_loss:.4f}",
+                        lr=f"{step_lr:.2e}",
+                        pct=f"{100.0 * global_step / max(1, total_steps):.1f}%",
+                        vram=gpu_vram_str(),
+                    )
 
-                if global_step % 50 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                if global_step == 1 or global_step % 25 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
                     vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
                     elapsed = time.perf_counter() - t_start
                     row = {
                         "epoch": epoch,
                         "step": global_step,
-                        "loss": round(float(loss.item() * grad_accum), 4),
-                        "lr": round(float(scheduler.get_last_lr()[0]), 8),
+                        "loss": round(step_loss, 4),
+                        "lr": round(step_lr, 8),
                         "vram_mb": round(vram_mb, 1),
                         "elapsed_s": round(elapsed, 1),
                     }
@@ -385,6 +409,8 @@ def main() -> None:
         if args.max_steps > 0 and global_step >= args.max_steps:
             break
 
+    if pbar is not None:
+        pbar.close()
     print("[MIEU-M1-Nano Phase B] Extracting real encoder features & training state_gate_head...")
     tr_x, _, tr_sg_y = extract_phase_b_features(
         model, train_records, tokenizer, device, gate_cfg["max_seq_length"]
@@ -412,6 +438,14 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+    update_metrics_json(
+        "logs/metrics_nano.json",
+        {
+            "model": "MIEU-M1-Nano",
+            "phase_a_history": history,
+            "phase_b_metrics": metrics,
+        },
+    )
 
 
 if __name__ == "__main__":

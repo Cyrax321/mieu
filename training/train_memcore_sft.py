@@ -108,18 +108,22 @@ def main() -> None:
 
     train_ds = MemCoreSFTDataset(load_jsonl(args.train_file), tokenizer, train_cfg["max_seq_length"])
     val_ds = MemCoreSFTDataset(load_jsonl(args.val_file), tokenizer, train_cfg["max_seq_length"])
-    collator = make_causal_lm_collator(tokenizer.pad_token_id)
+    collator = make_causal_lm_collator(tokenizer.pad_token_id, pad_to_multiple_of=8)
 
     train_loader = DataLoader(
         train_ds, batch_size=train_cfg["micro_batch_size"], shuffle=True,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+        persistent_workers=(workers > 0),
     )
     val_loader = DataLoader(
         val_ds, batch_size=train_cfg["micro_batch_size"], shuffle=False,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
+        persistent_workers=(workers > 0),
     )
 
-    optimizer = torch.optim.AdamW(
+    from training._accel import create_progress_bar, gpu_vram_str, make_fused_adamw, update_metrics_json
+
+    optimizer = make_fused_adamw(
         [p for p in model.parameters() if p.requires_grad],
         lr=train_cfg["learning_rate"],
         weight_decay=train_cfg["weight_decay"],
@@ -155,6 +159,9 @@ def main() -> None:
     t_start = time.perf_counter()
     stop_early = False
     model.train()
+    pbar = create_progress_bar(total_steps, "MIEU-M1-Mini SFT")
+    if pbar is not None and global_step > 0:
+        pbar.update(global_step)
 
     for epoch in range(start_epoch, train_cfg["epochs"]):
         optimizer.zero_grad()
@@ -180,8 +187,18 @@ def main() -> None:
                 optimizer.zero_grad()
                 scheduler.step()
                 global_step += 1
+                step_loss = float(loss.item() * grad_accum)
+                step_lr = float(scheduler.get_last_lr()[0])
+                if pbar is not None:
+                    pbar.update(1)
+                    pbar.set_postfix(
+                        loss=f"{step_loss:.4f}",
+                        lr=f"{step_lr:.2e}",
+                        pct=f"{100.0 * global_step / max(1, total_steps):.1f}%",
+                        vram=gpu_vram_str(),
+                    )
 
-                if global_step % 25 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
+                if global_step == 1 or global_step % 10 == 0 or (args.max_steps > 0 and global_step >= args.max_steps):
                     vram_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if device == "cuda" else 0.0
                     elapsed = time.perf_counter() - t_start
                     row = {
@@ -243,6 +260,8 @@ def main() -> None:
         if stop_early or (args.max_steps > 0 and global_step >= args.max_steps):
             break
 
+    if pbar is not None:
+        pbar.close()
     model.save_pretrained(out_dir / "final")
     tokenizer.save_pretrained(out_dir / "final")
     if history:
@@ -251,6 +270,14 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
+    update_metrics_json(
+        "logs/metrics_mini.json",
+        {
+            "model": "MIEU-M1-Mini",
+            "sft_history": history,
+            "sft_best_val_loss": None if best_val_loss == float("inf") else round(best_val_loss, 4),
+        },
+    )
     print(f"[MemCore-SFT] Complete. Best val_loss={best_val_loss:.4f}")
 
 
