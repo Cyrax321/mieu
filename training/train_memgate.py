@@ -87,54 +87,110 @@ def extract_phase_b_features(
     tokenizer: Any,
     device: str,
     max_length: int = 1024,
+    batch_size: int = 64,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Extract REAL [salience_logit, max_dense_sim, max_conflict_prob, sim_gap] from Phase-A model."""
+    """Extract REAL [salience_logit, max_dense_sim, max_conflict_prob, sim_gap] from Phase-A model (batched)."""
+    from training._accel import create_progress_bar, gpu_vram_str
+
     model.eval()
-    feats: list[list[float]] = []
-    sal_labels: list[float] = []
-    sg_labels: list[float] = []
+    use_amp = str(device).startswith("cuda") and torch.cuda.is_available()
+    n = len(records)
 
-    for rec in records:
-        turn_str = format_gate_input(
-            rec["turn_text"], rec.get("timestamp", ""), prev_turns=rec.get("prev_turns")
-        )
-        enc = tokenizer(
-            [turn_str], padding=True, truncation=True, max_length=max_length, return_tensors="pt"
-        )
-        out = model(
-            input_ids=enc["input_ids"].to(device),
-            attention_mask=enc["attention_mask"].to(device),
-        )
-        sal_logit = float(out["salience_logit"][0].item())
-        turn_emb = out["embedding"][0]
+    def _tok_batch(texts: list[str]):
+        try:
+            return tokenizer(
+                texts,
+                padding=True,
+                truncation=True,
+                max_length=max_length,
+                pad_to_multiple_of=8,
+                return_tensors="pt",
+            )
+        except TypeError:
+            return tokenizer(
+                texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+            )
 
+    turn_strs = [
+        format_gate_input(rec["turn_text"], rec.get("timestamp", ""), prev_turns=rec.get("prev_turns"))
+        for rec in records
+    ]
+    sal_logits_all: list[float] = []
+    turn_embs_all: list[torch.Tensor] = []
+
+    pbar = create_progress_bar(n, "Phase B Turns")
+    for start in range(0, n, max(1, batch_size)):
+        chunk_texts = turn_strs[start : start + max(1, batch_size)]
+        enc = _tok_batch(chunk_texts)
+        with torch.amp.autocast("cuda", enabled=use_amp, dtype=torch.float16):
+            out = model(
+                input_ids=enc["input_ids"].to(device, non_blocking=True),
+                attention_mask=enc["attention_mask"].to(device, non_blocking=True),
+            )
+        sal_logits_all.extend(float(v) for v in out["salience_logit"].detach().float().cpu().tolist())
+        turn_embs_all.extend(out["embedding"].detach().float().cpu())
+        if pbar is not None:
+            pbar.update(len(chunk_texts))
+            pbar.set_postfix(vram=gpu_vram_str())
+    if pbar is not None:
+        pbar.close()
+
+    # Flatten candidates & turn-candidate pairs across records that have candidates
+    cand_texts_flat: list[str] = []
+    pair_texts_flat: list[str] = []
+    cand_slices: dict[int, tuple[int, int]] = {}
+    for idx, rec in enumerate(records):
         cands = rec.get("candidates", [])
         if cands:
-            cand_texts = [
+            start_idx = len(cand_texts_flat)
+            c_strs = [
                 f"{c.get('entity', '')} | {c.get('relation', '')} | {c.get('value', '')}"
                 for c in cands[:5]
             ]
-            c_enc = tokenizer(
-                cand_texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
-            )
-            c_out = model(
-                input_ids=c_enc["input_ids"].to(device),
-                attention_mask=c_enc["attention_mask"].to(device),
-            )
-            sims = torch.matmul(c_out["embedding"], turn_emb).cpu().tolist()
+            cand_texts_flat.extend(c_strs)
+            pair_texts_flat.extend(f"Turn: {turn_strs[idx]} [SEP] Candidate: {ct}" for ct in c_strs)
+            cand_slices[idx] = (start_idx, len(cand_texts_flat))
+
+    cand_embs_flat: list[torch.Tensor] = []
+    conf_probs_flat: list[float] = []
+    if cand_texts_flat:
+        pbar_c = create_progress_bar(len(cand_texts_flat), "Phase B Candidates & Pairs")
+        for start in range(0, len(cand_texts_flat), max(1, batch_size)):
+            c_chunk = cand_texts_flat[start : start + max(1, batch_size)]
+            p_chunk = pair_texts_flat[start : start + max(1, batch_size)]
+            c_enc = _tok_batch(c_chunk)
+            p_enc = _tok_batch(p_chunk)
+            with torch.amp.autocast("cuda", enabled=use_amp, dtype=torch.float16):
+                c_out = model(
+                    input_ids=c_enc["input_ids"].to(device, non_blocking=True),
+                    attention_mask=c_enc["attention_mask"].to(device, non_blocking=True),
+                )
+                p_pooled = model.encode_pooled(
+                    p_enc["input_ids"].to(device, non_blocking=True),
+                    p_enc["attention_mask"].to(device, non_blocking=True),
+                )
+                c_probs = torch.sigmoid(model.conflict_head(p_pooled).squeeze(-1))
+            cand_embs_flat.extend(c_out["embedding"].detach().float().cpu())
+            conf_probs_flat.extend(float(v) for v in c_probs.detach().float().cpu().tolist())
+            if pbar_c is not None:
+                pbar_c.update(len(c_chunk))
+                pbar_c.set_postfix(vram=gpu_vram_str())
+        if pbar_c is not None:
+            pbar_c.close()
+
+    feats: list[list[float]] = []
+    sal_labels: list[float] = []
+    sg_labels: list[float] = []
+    for idx, rec in enumerate(records):
+        sal_logit = sal_logits_all[idx]
+        if idx in cand_slices:
+            s_i, e_i = cand_slices[idx]
+            c_stack = torch.stack(cand_embs_flat[s_i:e_i], dim=0)
+            sims = torch.matmul(c_stack, turn_embs_all[idx]).tolist()
             sims_sorted = sorted(sims, reverse=True)
             max_sim = float(sims_sorted[0])
             sim_gap = float(sims_sorted[0] - sims_sorted[1]) if len(sims_sorted) > 1 else max_sim
-
-            pair_texts = [f"Turn: {turn_str} [SEP] Candidate: {ct}" for ct in cand_texts]
-            p_enc = tokenizer(
-                pair_texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
-            )
-            p_pooled = model.encode_pooled(
-                p_enc["input_ids"].to(device), p_enc["attention_mask"].to(device)
-            )
-            conf_probs = torch.sigmoid(model.conflict_head(p_pooled).squeeze(-1)).cpu().tolist()
-            max_conf = float(max(conf_probs))
+            max_conf = float(max(conf_probs_flat[s_i:e_i]))
         else:
             max_sim = 0.0
             sim_gap = 0.0
@@ -419,6 +475,19 @@ def main() -> None:
 
     if pbar is not None:
         pbar.close()
+    phase_a_dir = out_dir / "phase_a_latest"
+    phase_a_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "scaler": scaler.state_dict(),
+            "epoch": train_cfg["epochs"],
+            "global_step": global_step,
+        },
+        phase_a_dir / "trainer_state.pt",
+    )
     print("[MIEU-M1-Nano Phase B] Extracting real encoder features & training state_gate_head...")
     tr_x, _, tr_sg_y = extract_phase_b_features(
         model, train_records, tokenizer, device, gate_cfg["max_seq_length"]
