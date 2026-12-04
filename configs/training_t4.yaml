@@ -29,16 +29,16 @@ memcore_sft:
   lora_alpha: 64
   lora_dropout: 0.05
   lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
-  epochs: 2
+  epochs: 1
   micro_batch_size: 8
   gradient_accumulation_steps: 4
   learning_rate: 1.5e-4
   weight_decay: 0.01
   warmup_ratio: 0.05
   max_grad_norm: 1.0
-  max_seq_length: 2048
-  eval_steps: 250
-  save_steps: 250
+  max_seq_length: 1024
+  eval_steps: 100
+  save_steps: 100
   output_dir: "checkpoints/memcore-600m-sft"
 
 memcore_dpo:
@@ -51,7 +51,7 @@ memcore_dpo:
   learning_rate: 2.0e-5
   warmup_ratio: 0.10
   max_grad_norm: 1.0
-  max_seq_length: 1536
-  eval_steps: 200
-  save_steps: 200
+  max_seq_length: 1024
+  eval_steps: 50
+  save_steps: 50
   output_dir: "checkpoints/memcore-600m-dpo"

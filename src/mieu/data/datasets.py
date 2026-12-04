@@ -212,3 +212,38 @@ def make_causal_lm_collator(pad_token_id: int, pad_to_multiple_of: int | None = 
         }
 
     return collate
+
+
+class BucketedBatchSampler:
+    """Length-grouped batch sampler: minimizes padding waste on T4 without losing batch randomness."""
+
+    def __init__(
+        self,
+        lengths: list[int],
+        batch_size: int,
+        seed: int = 42,
+        mega_batch_mult: int = 50,
+    ) -> None:
+        self.lengths = lengths
+        self.batch_size = max(1, batch_size)
+        self.seed = seed
+        self.mega_batch_mult = mega_batch_mult
+        self.epoch = 0
+
+    def __iter__(self):
+        rng = random.Random(self.seed + self.epoch)
+        self.epoch += 1
+        indices = list(range(len(self.lengths)))
+        rng.shuffle(indices)
+        mega = self.batch_size * self.mega_batch_mult
+        batches: list[list[int]] = []
+        for i in range(0, len(indices), mega):
+            pool = indices[i : i + mega]
+            pool.sort(key=lambda idx: self.lengths[idx], reverse=True)
+            for j in range(0, len(pool), self.batch_size):
+                batches.append(pool[j : j + self.batch_size])
+        rng.shuffle(batches)
+        return iter(batches)
+
+    def __len__(self) -> int:
+        return (len(self.lengths) + self.batch_size - 1) // self.batch_size

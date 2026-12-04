@@ -138,7 +138,7 @@ def main() -> None:
 
     engine = MemCoreEngine(
         args.sft_checkpoint,
-        MemCoreConfig(backbone=args.sft_checkpoint, max_new_tokens=320, temperature=0.7),
+        MemCoreConfig(backbone=args.sft_checkpoint, max_new_tokens=160, temperature=0.7),
     )
     engine.tokenizer.padding_side = "left"
     if engine.tokenizer.pad_token is None:
@@ -189,7 +189,7 @@ def main() -> None:
             ):
                 gen_ids = engine.model.generate(
                     **inputs,
-                    max_new_tokens=320,
+                    max_new_tokens=160,
                     do_sample=True,
                     temperature=0.7,
                     top_p=0.9,

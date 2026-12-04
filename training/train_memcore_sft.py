@@ -16,7 +16,7 @@ import yaml
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedule_with_warmup
 
-from mieu.data.datasets import MemCoreSFTDataset, load_jsonl, make_causal_lm_collator
+from mieu.data.datasets import BucketedBatchSampler, MemCoreSFTDataset, load_jsonl, make_causal_lm_collator
 
 
 def set_seed(seed: int) -> None:
@@ -119,17 +119,26 @@ def main() -> None:
 
     model = cast_trainable_params_fp32(model).to(device)
 
-    train_ds = MemCoreSFTDataset(load_jsonl(args.train_file), tokenizer, train_cfg["max_seq_length"])
-    val_ds = MemCoreSFTDataset(load_jsonl(args.val_file), tokenizer, train_cfg["max_seq_length"])
+    train_records = load_jsonl(args.train_file)
+    val_records = load_jsonl(args.val_file)
+    train_ds = MemCoreSFTDataset(train_records, tokenizer, train_cfg["max_seq_length"])
+    val_ds = MemCoreSFTDataset(val_records, tokenizer, train_cfg["max_seq_length"])
     collator = make_causal_lm_collator(tokenizer.pad_token_id, pad_to_multiple_of=8)
 
+    est_lengths = [
+        len(r.get("turn_text", "")) + sum(len(str(c)) for c in r.get("candidates", [])) + len(r.get("target_json", ""))
+        for r in train_records
+    ]
+    train_sampler = BucketedBatchSampler(
+        est_lengths, batch_size=train_cfg["micro_batch_size"], seed=hw_cfg["seed"]
+    )
     train_loader = DataLoader(
-        train_ds, batch_size=train_cfg["micro_batch_size"], shuffle=True,
+        train_ds, batch_sampler=train_sampler,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
     val_loader = DataLoader(
-        val_ds, batch_size=train_cfg["micro_batch_size"], shuffle=False,
+        val_ds, batch_size=train_cfg["micro_batch_size"] * 2, shuffle=False,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
         persistent_workers=(workers > 0),
     )
