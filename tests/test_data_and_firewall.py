@@ -199,3 +199,50 @@ def test_isolated_hf_staging_and_standalone_eval(tmp_path):
     mini_m = evaluate_mini_splits(rel, val_p, val_p, val_p, ["train", "val", "test"])
     assert nano_m["val_accuracy"] == 1.0
     assert mini_m["json_validity_rate"] == 1.0
+    assert mini_m["evaluation_mode"] == "no_checkpoint"
+    assert mini_m["val_accuracy"] is None
+
+
+def test_longmemeval_b0_and_nested_baseline_table(capsys):
+    from evaluation.evaluate import _print_summary_table
+    from evaluation.run_benchmarks import _hash_dense_embed, evaluate_b0_longmemeval_s
+
+    samples = [
+        {
+            "question": "Which city did the user move to?",
+            "answer": "Seattle",
+            "haystack_session_ids": ["s_other", "s_gold"],
+            "haystack_dates": ["2025-01-01", "2025-04-15"],
+            "haystack_sessions": [
+                [{"role": "user", "content": "I like drinking espresso every morning."}],
+                [{"role": "user", "content": "I moved to Seattle for a new engineering job."}],
+            ],
+            "answer_session_ids": ["s_gold"],
+        }
+    ]
+    res = evaluate_b0_longmemeval_s(samples, _hash_dense_embed, vector_dim=256, top_k=8)
+    assert res["num_questions"] == 1
+    assert res["recall_at_8"] == 1.0
+    assert res["mrr"] > 0.0
+
+    baselines = {
+        "exp001_longmemeval_b0_100": {"dataset": "longmemeval_s", "b0": res},
+        "exp001_locomo_b1_2conv": {"dataset": "locomo", "b1": {"evidence_recall_at_k": 0.75, "json_schema_validity": 0.92}},
+    }
+    dummy_m = {
+        "model": "MIEU-M1-Nano",
+        "train_accuracy": 0.9,
+        "val_accuracy": 0.88,
+        "test_accuracy": None,
+        "macro_f1": 0.85,
+        "precision": 0.86,
+        "recall": 0.84,
+        "json_validity_rate": 1.0,
+        "retrieval_recall_at_8": 1.0,
+        "mrr": 1.0,
+    }
+    _print_summary_table(dummy_m, {**dummy_m, "model": "MIEU-M1-Mini"}, baselines=baselines)
+    captured = capsys.readouterr().out
+    assert "0.750" in captured
+    assert "0.920" in captured
+    assert "1.000" in captured
