@@ -79,7 +79,14 @@ def export_mieu_m1_mini_variants(
     fp16_dir.mkdir(parents=True, exist_ok=True)
     gguf_dir.mkdir(parents=True, exist_ok=True)
 
-    if (ckpt / "adapter_config.json").exists():
+    is_merged_hf = (
+        (ckpt / "model.safetensors").exists()
+        or (ckpt / "pytorch_model.bin").exists()
+        or (ckpt / "model.safetensors.index.json").exists()
+    )
+    if is_merged_hf:
+        base_model = AutoModelForCausalLM.from_pretrained(str(ckpt), torch_dtype=torch.float16)
+    elif (ckpt / "adapter_config.json").exists():
         from peft import AutoPeftModelForCausalLM
 
         base_model = AutoPeftModelForCausalLM.from_pretrained(str(ckpt), torch_dtype=torch.float16).merge_and_unload()

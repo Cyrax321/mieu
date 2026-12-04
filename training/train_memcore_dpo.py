@@ -221,15 +221,24 @@ def main() -> None:
         if args.max_steps > 0 and global_step >= args.max_steps:
             break
 
-    model.save_pretrained(out_dir / "final")
-    tokenizer.save_pretrained(out_dir / "final")
+    final_dir = out_dir / "final"
+    final_dir.mkdir(parents=True, exist_ok=True)
+    for stale in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"):
+        stale_p = final_dir / stale
+        if stale_p.exists():
+            stale_p.unlink()
+    model_to_save = model.merge_and_unload() if hasattr(model, "merge_and_unload") else model
+    if hasattr(model_to_save, "config"):
+        model_to_save.config.use_cache = True
+    model_to_save.save_pretrained(final_dir)
+    tokenizer.save_pretrained(final_dir)
     if history:
         with (out_dir / "training_history.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
             writer.writeheader()
             writer.writerows(history)
     (out_dir / "training_history.json").write_text(json.dumps(history, indent=2))
-    print(f"[MemCore-DPO] Saved final DPO checkpoint -> {out_dir / 'final'}")
+    print(f"[MemCore-DPO] Saved merged SFT+DPO checkpoint -> {final_dir}")
 
 
 if __name__ == "__main__":
