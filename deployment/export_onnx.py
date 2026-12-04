@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Iterator
 
 import numpy as np
 import torch
@@ -18,6 +21,121 @@ from mieu.memgate import (
 )
 
 
+@contextmanager
+def _eager_encoder_attention(model: MemGateModel) -> Iterator[None]:
+    """Temporarily switch encoder attention to eager for clean ONNX tracing."""
+    encoder = getattr(model, "encoder", None)
+    cfg = getattr(encoder, "config", None)
+    prev_attn = getattr(cfg, "_attn_implementation", None)
+    switched = False
+    if encoder is not None and hasattr(encoder, "set_attn_implementation") and prev_attn not in (None, "eager"):
+        try:
+            encoder.set_attn_implementation("eager")
+            switched = True
+        except Exception:
+            switched = False
+    try:
+        yield
+    finally:
+        if switched and prev_attn is not None:
+            try:
+                encoder.set_attn_implementation(prev_attn)
+            except Exception:
+                pass
+
+
+def _export_onnx_graph(
+    wrapper: torch.nn.Module,
+    inputs: tuple[torch.Tensor, ...],
+    out_path: Path,
+    input_names: list[str],
+    output_names: list[str],
+    dynamic_axes: dict[str, dict[int, str]],
+) -> None:
+    """Export wrapper in eval mode; prefer legacy TorchScript ONNX for ORT INT8 compatibility."""
+    wrapper.eval()
+    supports_dynamo = "dynamo" in inspect.signature(torch.onnx.export).parameters
+    kwargs: dict[str, Any] = {
+        "input_names": input_names,
+        "output_names": output_names,
+        "dynamic_axes": dynamic_axes,
+    }
+    if not supports_dynamo:
+        torch.onnx.export(wrapper, inputs, str(out_path), opset_version=17, **kwargs)
+        return
+
+    try:
+        torch.onnx.export(wrapper, inputs, str(out_path), opset_version=17, dynamo=False, **kwargs)
+    except Exception as exc:
+        print(f"[export_onnx] Legacy dynamo=False export failed for {out_path.name} ({exc}); retrying dynamo=True @ opset 18")
+        torch.onnx.export(wrapper, inputs, str(out_path), opset_version=18, dynamo=True, **kwargs)
+
+
+def _verify_ort_loadable(onnx_path: Path) -> None:
+    """Verify ONNX Runtime can load the serialized graph without SSA or schema errors."""
+    import onnxruntime as ort
+
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
+
+
+def _quantize_int8_safe(fp32_path: Path, int8_path: Path) -> Path:
+    """Pre-process and dynamically quantize an ONNX model to INT8, verifying ORT loadability."""
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    prep_path = fp32_path.with_name(f"{fp32_path.stem}_prep.onnx")
+    quant_src = fp32_path
+    try:
+        from onnxruntime.quantization.shape_inference import quant_pre_process
+
+        for skip_sym in (False, True):
+            try:
+                quant_pre_process(str(fp32_path), str(prep_path), skip_symbolic_shape=skip_sym)
+                if prep_path.exists():
+                    quant_src = prep_path
+                    break
+            except Exception:
+                continue
+    except ImportError:
+        pass
+
+    attempts: list[tuple[Path, list[str] | None]] = [
+        (quant_src, None),
+        (fp32_path, ["MatMul", "Gemm"]),
+    ]
+    if quant_src != fp32_path:
+        attempts.insert(1, (quant_src, ["MatMul", "Gemm"]))
+
+    last_exc: Exception | None = None
+    try:
+        for src, op_types in attempts:
+            if int8_path.exists():
+                int8_path.unlink()
+            try:
+                quantize_dynamic(
+                    str(src),
+                    str(int8_path),
+                    op_types_to_quantize=op_types,
+                    weight_type=QuantType.QInt8,
+                )
+                _verify_ort_loadable(int8_path)
+                return int8_path
+            except Exception as exc:
+                last_exc = exc
+                if int8_path.exists():
+                    int8_path.unlink()
+    finally:
+        if prep_path.exists():
+            prep_path.unlink()
+        prep_data = Path(f"{prep_path}.data")
+        if prep_data.exists():
+            prep_data.unlink()
+
+    print(f"[export_onnx] WARNING: INT8 quantization failed ORT verification ({last_exc}); using FP32 {fp32_path.name}")
+    return fp32_path
+
+
 def export_memgate_to_onnx(
     model: MemGateModel,
     output_dir: str | Path,
@@ -29,62 +147,55 @@ def export_memgate_to_onnx(
     out_dir.mkdir(parents=True, exist_ok=True)
     model.eval()
 
-    encode_wrapper = ONNXMemGateEncodeWrapper(model)
-    conflict_wrapper = ONNXMemGateConflictWrapper(model)
-    state_wrapper = ONNXMemGateStateWrapper(model)
+    encode_wrapper = ONNXMemGateEncodeWrapper(model).eval()
+    conflict_wrapper = ONNXMemGateConflictWrapper(model).eval()
+    state_wrapper = ONNXMemGateStateWrapper(model).eval()
 
     dummy_ids = torch.randint(0, 100, (1, seq_len), dtype=torch.long)
     dummy_mask = torch.ones((1, seq_len), dtype=torch.long)
     dummy_state = torch.tensor([[0.5, 0.8, 0.1, 0.2]], dtype=torch.float32)
-
-    with torch.inference_mode():
-        pt_logit, pt_emb = encode_wrapper(dummy_ids, dummy_mask)
-        pt_prob = torch.sigmoid(pt_logit).numpy()
-        pt_emb_np = pt_emb.numpy()
-        pt_conf_prob = torch.sigmoid(conflict_wrapper(dummy_ids, dummy_mask)).numpy()
-        pt_state_prob = torch.sigmoid(state_wrapper(dummy_state)).numpy()
 
     enc_path = out_dir / "mieu_m1_nano_encode_fp32.onnx"
     conf_path = out_dir / "mieu_m1_nano_conflict_fp32.onnx"
     state_path = out_dir / "mieu_m1_nano_state_gate.onnx"
 
     dynamic_axes = {"input_ids": {0: "batch", 1: "seq"}, "attention_mask": {0: "batch", 1: "seq"}}
-    torch.onnx.export(
-        encode_wrapper,
-        (dummy_ids, dummy_mask),
-        str(enc_path),
-        input_names=["input_ids", "attention_mask"],
-        output_names=["admission_logit", "embedding"],
-        dynamic_axes={**dynamic_axes, "admission_logit": {0: "batch"}, "embedding": {0: "batch"}},
-        opset_version=17,
-    )
-    torch.onnx.export(
-        conflict_wrapper,
-        (dummy_ids, dummy_mask),
-        str(conf_path),
-        input_names=["input_ids", "attention_mask"],
-        output_names=["conflict_logit"],
-        dynamic_axes={**dynamic_axes, "conflict_logit": {0: "batch"}},
-        opset_version=17,
-    )
-    torch.onnx.export(
-        state_wrapper,
-        (dummy_state,),
-        str(state_path),
-        input_names=["state_features"],
-        output_names=["write_logit"],
-        dynamic_axes={"state_features": {0: "batch"}, "write_logit": {0: "batch"}},
-        opset_version=17,
-    )
+    with _eager_encoder_attention(model):
+        with torch.inference_mode():
+            pt_logit, pt_emb = encode_wrapper(dummy_ids, dummy_mask)
+            pt_prob = torch.sigmoid(pt_logit).numpy()
+            pt_emb_np = pt_emb.numpy()
+            pt_conf_prob = torch.sigmoid(conflict_wrapper(dummy_ids, dummy_mask)).numpy()
+            pt_state_prob = torch.sigmoid(state_wrapper(dummy_state)).numpy()
+
+        _export_onnx_graph(
+            encode_wrapper,
+            (dummy_ids, dummy_mask),
+            enc_path,
+            input_names=["input_ids", "attention_mask"],
+            output_names=["admission_logit", "embedding"],
+            dynamic_axes={**dynamic_axes, "admission_logit": {0: "batch"}, "embedding": {0: "batch"}},
+        )
+        _export_onnx_graph(
+            conflict_wrapper,
+            (dummy_ids, dummy_mask),
+            conf_path,
+            input_names=["input_ids", "attention_mask"],
+            output_names=["conflict_logit"],
+            dynamic_axes={**dynamic_axes, "conflict_logit": {0: "batch"}},
+        )
+        _export_onnx_graph(
+            state_wrapper,
+            (dummy_state,),
+            state_path,
+            input_names=["state_features"],
+            output_names=["write_logit"],
+            dynamic_axes={"state_features": {0: "batch"}, "write_logit": {0: "batch"}},
+        )
 
     if quantize_int8:
-        from onnxruntime.quantization import QuantType, quantize_dynamic
-
-        enc_int8 = out_dir / "mieu_m1_nano_encode_int8.onnx"
-        conf_int8 = out_dir / "mieu_m1_nano_conflict_int8.onnx"
-        quantize_dynamic(str(enc_path), str(enc_int8), weight_type=QuantType.QInt8)
-        quantize_dynamic(str(conf_path), str(conf_int8), weight_type=QuantType.QInt8)
-        enc_target, conf_target = enc_int8, conf_int8
+        enc_target = _quantize_int8_safe(enc_path, out_dir / "mieu_m1_nano_encode_int8.onnx")
+        conf_target = _quantize_int8_safe(conf_path, out_dir / "mieu_m1_nano_conflict_int8.onnx")
     else:
         enc_target, conf_target = enc_path, conf_path
 
