@@ -125,31 +125,34 @@ def make_memgate_collator(
 
 
 class MemCoreSFTDataset:
-    """Output-masked SFT dataset for MemCore-600M (loss only on target JSON tokens)."""
+    """Output-masked SFT dataset for MemCore-600M with upfront batch pre-tokenization."""
 
     def __init__(
         self,
         records: list[dict[str, Any]],
         tokenizer: Any,
         max_length: int = 2048,
+        pretokenize: bool = True,
     ) -> None:
         self.records = records
         self.tokenizer = tokenizer
         self.max_length = max_length
+        self._cached: list[tuple[list[int], int]] | None = None
+        self.lengths: list[int] = [
+            len(r.get("turn_text", "")) + sum(len(str(c)) for c in r.get("candidates", [])) + len(r.get("target_json", ""))
+            for r in records
+        ]
+        if pretokenize and records:
+            if len(records) >= 1000:
+                print(f"[MemCoreSFTDataset] Batch pre-tokenizing {len(records)} records...")
+            self._pretokenize_all()
 
-    def __len__(self) -> int:
-        return len(self.records)
-
-    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        import torch
-
-        rec = self.records[idx]
+    def _render_pair(self, rec: dict[str, Any]) -> tuple[str, str]:
         cands = [MemoryAtom(**c) for c in rec.get("candidates", [])]
         prompt_msgs = format_chat_messages(rec["turn_text"], rec["timestamp"], cands)
         full_msgs = format_chat_messages(
             rec["turn_text"], rec["timestamp"], cands, target_json=rec["target_json"]
         )
-
         try:
             prompt_str = self.tokenizer.apply_chat_template(
                 prompt_msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
@@ -164,20 +167,59 @@ class MemCoreSFTDataset:
             full_str = self.tokenizer.apply_chat_template(
                 full_msgs, tokenize=False, add_generation_prompt=False
             )
+        return prompt_str, full_str
 
-        prompt_ids = self.tokenizer(
-            prompt_str, truncation=True, max_length=self.max_length, add_special_tokens=False
-        )["input_ids"]
-        full_enc = self.tokenizer(
-            full_str, truncation=True, max_length=self.max_length, add_special_tokens=False
-        )
-        input_ids = full_enc["input_ids"]
-        attention_mask = full_enc["attention_mask"]
+    def _pretokenize_all(self, chunk_size: int = 1024) -> None:
+        cached: list[tuple[list[int], int]] = []
+        lengths: list[int] = []
+        for start in range(0, len(self.records), chunk_size):
+            chunk = self.records[start : start + chunk_size]
+            pairs = [self._render_pair(r) for r in chunk]
+            p_strs = [p for p, _ in pairs]
+            f_strs = [f for _, f in pairs]
+            try:
+                p_encs = self.tokenizer(
+                    p_strs, truncation=True, max_length=self.max_length, add_special_tokens=False
+                )["input_ids"]
+                f_encs = self.tokenizer(
+                    f_strs, truncation=True, max_length=self.max_length, add_special_tokens=False
+                )["input_ids"]
+            except Exception:
+                p_encs = [
+                    self.tokenizer(s, truncation=True, max_length=self.max_length, add_special_tokens=False)["input_ids"]
+                    for s in p_strs
+                ]
+                f_encs = [
+                    self.tokenizer(s, truncation=True, max_length=self.max_length, add_special_tokens=False)["input_ids"]
+                    for s in f_strs
+                ]
+            for p_ids, f_ids in zip(p_encs, f_encs):
+                mask_len = min(len(p_ids), len(f_ids))
+                cached.append((list(f_ids), mask_len))
+                lengths.append(len(f_ids))
+        self._cached = cached
+        self.lengths = lengths
 
-        labels = list(input_ids)
-        mask_len = min(len(prompt_ids), len(labels))
-        for i in range(mask_len):
-            labels[i] = -100
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        import torch
+
+        if self._cached is not None:
+            input_ids, mask_len = self._cached[idx]
+        else:
+            prompt_str, full_str = self._render_pair(self.records[idx])
+            prompt_ids = self.tokenizer(
+                prompt_str, truncation=True, max_length=self.max_length, add_special_tokens=False
+            )["input_ids"]
+            input_ids = self.tokenizer(
+                full_str, truncation=True, max_length=self.max_length, add_special_tokens=False
+            )["input_ids"]
+            mask_len = min(len(prompt_ids), len(input_ids))
+
+        attention_mask = [1] * len(input_ids)
+        labels = [-100] * mask_len + list(input_ids[mask_len:])
 
         return {
             "input_ids": torch.tensor(input_ids, dtype=torch.long),

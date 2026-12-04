@@ -81,20 +81,10 @@ def compute_sequence_logps(
     labels: torch.Tensor,
     attention_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return (summed_target_logps, mean_nll_loss) using active-token fused cross-entropy."""
-    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits[:, :-1, :]
-    shift_labels = labels[:, 1:]
-    loss_mask = shift_labels != -100
-    batch_idx, seq_idx = torch.where(loss_mask)
-    seq_logps = logits.new_zeros(shift_labels.size(0), dtype=torch.float32)
-    if batch_idx.numel() > 0:
-        active_logps = -F.cross_entropy(
-            logits[batch_idx, seq_idx].float(),
-            shift_labels[batch_idx, seq_idx],
-            reduction="none",
-        )
-        seq_logps = seq_logps.index_add(0, batch_idx, active_logps)
-    nll = -seq_logps.sum() / loss_mask.sum().clamp(min=1)
+    """Return (summed_target_logps, mean_nll_loss) using active-token lm_head slicing."""
+    from training._accel import compute_causal_lm_targets
+
+    seq_logps, nll, _ = compute_causal_lm_targets(model, input_ids, labels, attention_mask)
     return seq_logps, nll
 
 

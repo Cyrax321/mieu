@@ -69,6 +69,66 @@ def create_progress_bar(total: int, desc: str):
         return None
 
 
+def compute_causal_lm_targets(
+    model: Any,
+    input_ids: Any,
+    labels: Any,
+    attention_mask: Any = None,
+):
+    """Compute (seq_logps, mean_nll, active_count) via active-token lm_head slicing.
+
+    Mathematically identical to ForCausalLMLoss on non-ignored tokens, while skipping
+    lm_head projection and FP32 softmax on masked (-100) prompt/padding tokens.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    shift_labels = labels[:, 1:]
+    loss_mask = shift_labels != -100
+    batch_idx, seq_idx = torch.where(loss_mask)
+
+    causal_lm = model.get_base_model() if hasattr(model, "get_base_model") else model
+    can_slice_hidden = (
+        hasattr(causal_lm, "model")
+        and hasattr(causal_lm, "lm_head")
+        and not bool(getattr(model, "prompt_encoder", None))
+    )
+
+    if can_slice_hidden:
+        backbone_out = causal_lm.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            use_cache=False,
+        )
+        shift_hidden = backbone_out.last_hidden_state[:, :-1, :]
+        if batch_idx.numel() == 0:
+            zero = shift_hidden.sum() * 0.0
+            return (
+                torch.zeros(shift_labels.size(0), device=shift_hidden.device, dtype=torch.float32),
+                zero.float(),
+                loss_mask.sum(),
+            )
+        active_logits = causal_lm.lm_head(shift_hidden[batch_idx, seq_idx])
+    else:
+        logits = model(input_ids=input_ids, attention_mask=attention_mask).logits[:, :-1, :]
+        if batch_idx.numel() == 0:
+            zero = logits.sum() * 0.0
+            return (
+                torch.zeros(shift_labels.size(0), device=logits.device, dtype=torch.float32),
+                zero.float(),
+                loss_mask.sum(),
+            )
+        active_logits = logits[batch_idx, seq_idx]
+
+    active_targets = shift_labels[batch_idx, seq_idx]
+    active_logps = -F.cross_entropy(active_logits.float(), active_targets, reduction="none")
+    seq_logps = torch.zeros(shift_labels.size(0), device=active_logps.device, dtype=torch.float32)
+    seq_logps = seq_logps.index_add(0, batch_idx, active_logps)
+    active_count = loss_mask.sum()
+    nll = -active_logps.mean()
+    return seq_logps, nll, active_count
+
+
 def update_metrics_json(path: str | Path, updates: dict[str, Any]) -> None:
     """Merge updates into a JSON metrics log file atomically."""
     p = Path(path)

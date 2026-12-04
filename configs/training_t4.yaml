@@ -29,9 +29,10 @@ memcore_sft:
   lora_alpha: 64
   lora_dropout: 0.05
   lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+  gradient_checkpointing: false
   epochs: 1
-  micro_batch_size: 4
-  gradient_accumulation_steps: 8
+  micro_batch_size: 8
+  gradient_accumulation_steps: 4
   learning_rate: 1.5e-4
   weight_decay: 0.01
   warmup_ratio: 0.05

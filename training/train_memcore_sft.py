@@ -30,6 +30,8 @@ def set_seed(seed: int) -> None:
 
 @torch.inference_mode()
 def evaluate_loss(model, loader: DataLoader, device: str, use_fp16: bool, use_bf16: bool) -> float:
+    from training._accel import compute_causal_lm_targets
+
     if device == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
@@ -42,13 +44,14 @@ def evaluate_loss(model, loader: DataLoader, device: str, use_fp16: bool, use_bf
             enabled=(use_fp16 or use_bf16),
             dtype=(torch.float16 if use_fp16 else torch.bfloat16),
         ):
-            out = model(
-                input_ids=batch["input_ids"].to(device, non_blocking=True),
-                attention_mask=batch["attention_mask"].to(device, non_blocking=True),
-                labels=batch["labels"].to(device, non_blocking=True),
+            _, batch_loss, _ = compute_causal_lm_targets(
+                model,
+                batch["input_ids"].to(device, non_blocking=True),
+                batch["labels"].to(device, non_blocking=True),
+                batch["attention_mask"].to(device, non_blocking=True),
             )
-        total_loss += float(out.loss.item())
-        del out
+        total_loss += float(batch_loss.item())
+        del batch_loss
         count += 1
     model.train()
     if device == "cuda":
@@ -123,6 +126,7 @@ def main() -> None:
     )
     from training._accel import (
         cast_trainable_params_fp32,
+        compute_causal_lm_targets,
         create_progress_bar,
         enable_cuda_fast_math,
         gpu_vram_str,
@@ -132,11 +136,14 @@ def main() -> None:
 
     enable_cuda_fast_math()
 
-    if hw_cfg.get("gradient_checkpointing", False):
+    use_grad_ckpt = bool(train_cfg.get("gradient_checkpointing", hw_cfg.get("gradient_checkpointing", False)))
+    if use_grad_ckpt:
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
+    else:
+        model.config.use_cache = False
 
     if train_cfg.get("use_lora", False):
         from peft import LoraConfig, get_peft_model
@@ -159,30 +166,23 @@ def main() -> None:
     val_ds = MemCoreSFTDataset(val_records, tokenizer, train_cfg["max_seq_length"])
     collator = make_causal_lm_collator(tokenizer.pad_token_id, pad_to_multiple_of=8)
 
-    est_lengths = [
-        len(r.get("turn_text", "")) + sum(len(str(c)) for c in r.get("candidates", [])) + len(r.get("target_json", ""))
-        for r in train_records
-    ]
+    loader_kwargs = {"prefetch_factor": 4} if workers > 0 else {}
     train_sampler = BucketedBatchSampler(
-        est_lengths, batch_size=train_cfg["micro_batch_size"], seed=hw_cfg["seed"]
+        train_ds.lengths, batch_size=train_cfg["micro_batch_size"], seed=hw_cfg["seed"]
     )
     train_loader = DataLoader(
         train_ds, batch_sampler=train_sampler,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
-        persistent_workers=(workers > 0),
+        persistent_workers=(workers > 0), **loader_kwargs,
     )
-    val_est_lengths = [
-        len(r.get("turn_text", "")) + sum(len(str(c)) for c in r.get("candidates", [])) + len(r.get("target_json", ""))
-        for r in val_records
-    ]
-    val_bs = min(4, max(1, int(train_cfg["micro_batch_size"])))
+    val_bs = min(8, max(1, int(train_cfg["micro_batch_size"])))
     val_sampler = BucketedBatchSampler(
-        val_est_lengths, batch_size=val_bs, seed=hw_cfg["seed"]
+        val_ds.lengths, batch_size=val_bs, seed=hw_cfg["seed"]
     )
     val_loader = DataLoader(
         val_ds, batch_sampler=val_sampler,
         collate_fn=collator, pin_memory=pin_mem, num_workers=workers,
-        persistent_workers=(workers > 0),
+        persistent_workers=(workers > 0), **loader_kwargs,
     )
 
     optimizer = make_fused_adamw(
@@ -245,16 +245,17 @@ def main() -> None:
                 enabled=(use_fp16 or use_bf16),
                 dtype=(torch.float16 if use_fp16 else torch.bfloat16),
             ):
-                out = model(
-                    input_ids=batch["input_ids"].to(device, non_blocking=True),
-                    attention_mask=batch["attention_mask"].to(device, non_blocking=True),
-                    labels=batch["labels"].to(device, non_blocking=True),
+                _, raw_loss, _ = compute_causal_lm_targets(
+                    model,
+                    batch["input_ids"].to(device, non_blocking=True),
+                    batch["labels"].to(device, non_blocking=True),
+                    batch["attention_mask"].to(device, non_blocking=True),
                 )
-                loss = out.loss / grad_accum
+                loss = raw_loss / grad_accum
 
             scaler.scale(loss).backward()
-            step_loss = float(loss.item() * grad_accum)
-            del out, loss
+            step_loss = float(raw_loss.item())
+            del raw_loss, loss
             if (step + 1) % grad_accum == 0:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg["max_grad_norm"])
