@@ -26,13 +26,19 @@ def _eager_encoder_attention(model: MemGateModel) -> Iterator[None]:
     """Temporarily use eager encoder attention so ONNX tracing avoids unpadding/aten::index."""
     encoder = getattr(model, "encoder", None)
     enc_cfg = getattr(encoder, "config", None)
-    prev_attn = getattr(enc_cfg, "_attn_implementation", None)
+    prev_attn = (
+        getattr(enc_cfg, "_attn_implementation", None)
+        or getattr(enc_cfg, "attn_implementation", None)
+        or getattr(getattr(model, "config", None), "attn_implementation", None)
+    )
     switched_dynamic = False
     replaced_encoder = False
     orig_encoder = encoder
 
     if encoder is not None and prev_attn not in (None, "eager"):
-        if hasattr(encoder, "set_attn_implementation"):
+        backbone = getattr(getattr(model, "config", None), "backbone", None)
+        is_modernbert = "ModernBert" in type(encoder).__name__
+        if hasattr(encoder, "set_attn_implementation") and not is_modernbert:
             try:
                 encoder.set_attn_implementation("eager")
                 if getattr(getattr(encoder, "config", None), "_attn_implementation", None) == "eager":
@@ -40,23 +46,21 @@ def _eager_encoder_attention(model: MemGateModel) -> Iterator[None]:
             except Exception:
                 switched_dynamic = False
 
-        if not switched_dynamic:
-            backbone = getattr(getattr(model, "config", None), "backbone", None)
-            if backbone:
-                try:
-                    from transformers import AutoModel
+        if not switched_dynamic and backbone:
+            try:
+                from transformers import AutoModel
 
-                    eager_enc = AutoModel.from_pretrained(
-                        backbone,
-                        attn_implementation="eager",
-                        torch_dtype=torch.float32,
-                    )
-                    eager_enc.load_state_dict(encoder.state_dict(), strict=True)
-                    eager_enc.eval()
-                    model.encoder = eager_enc
-                    replaced_encoder = True
-                except Exception as exc:
-                    print(f"[export_onnx] Could not reload {backbone} with eager attention ({exc}); continuing as-is")
+                eager_enc = AutoModel.from_pretrained(
+                    backbone,
+                    attn_implementation="eager",
+                    torch_dtype=torch.float32,
+                )
+                eager_enc.load_state_dict(encoder.state_dict(), strict=True)
+                eager_enc.eval()
+                model.encoder = eager_enc
+                replaced_encoder = True
+            except Exception as exc:
+                print(f"[export_onnx] Could not reload {backbone} with eager attention ({exc}); continuing as-is")
     try:
         yield
     finally:
@@ -76,8 +80,9 @@ def _export_onnx_graph(
     input_names: list[str],
     output_names: list[str],
     dynamic_axes: dict[str, dict[int, str]],
+    parity_fn: Any | None = None,
 ) -> None:
-    """Export wrapper in eval mode; prefer legacy TorchScript ONNX for ORT INT8 compatibility."""
+    """Export wrapper in eval mode; prefer legacy TorchScript ONNX and verify parity."""
     wrapper.eval()
     supports_dynamo = "dynamo" in inspect.signature(torch.onnx.export).parameters
     kwargs: dict[str, Any] = {
@@ -91,9 +96,16 @@ def _export_onnx_graph(
 
     try:
         torch.onnx.export(wrapper, inputs, str(out_path), opset_version=17, dynamo=False, **kwargs)
+        if parity_fn is not None:
+            parity_fn(out_path)
     except Exception as exc:
-        print(f"[export_onnx] Legacy dynamo=False export failed for {out_path.name} ({exc}); retrying dynamo=True @ opset 18")
+        print(f"[export_onnx] Legacy dynamo=False export failed check for {out_path.name} ({exc}); retrying dynamo=True @ opset 18")
         torch.onnx.export(wrapper, inputs, str(out_path), opset_version=18, dynamo=True, **kwargs)
+        if parity_fn is not None:
+            try:
+                parity_fn(out_path)
+            except Exception as exc2:
+                print(f"[export_onnx] WARNING: {out_path.name} FP32 parity check after dynamo=True: {exc2}")
 
 
 def _verify_ort_loadable(onnx_path: Path) -> None:
@@ -192,6 +204,21 @@ def export_memgate_to_onnx(
     conf_path = out_dir / "mieu_m1_nano_conflict_fp32.onnx"
     state_path = out_dir / "mieu_m1_nano_state_gate.onnx"
 
+    def _check_encode_parity(cand_path: Path) -> None:
+        g = ONNXMemGate(cand_path)
+        prob, _, emb = g.predict(dummy_ids.numpy(), dummy_mask.numpy())
+        p_diff = float(np.max(np.abs(pt_prob - prob)))
+        cos_sim = float(np.sum(pt_emb_np[0] * emb[0]))
+        if cos_sim < 0.95 or p_diff > 0.15:
+            raise ValueError(f"ONNX encode parity drift: cos_sim={cos_sim:.4f}, prob_diff={p_diff:.4f}")
+
+    def _check_conflict_parity(cand_path: Path) -> None:
+        g = ONNXMemGate(enc_path, cand_path)
+        c_prob = g.predict_conflict(dummy_ids.numpy(), dummy_mask.numpy())
+        c_diff = float(np.max(np.abs(pt_conf_prob - c_prob)))
+        if c_diff > 0.15:
+            raise ValueError(f"ONNX conflict parity drift: prob_diff={c_diff:.4f}")
+
     dynamic_axes = {"input_ids": {0: "batch", 1: "seq"}, "attention_mask": {0: "batch", 1: "seq"}}
     with _eager_encoder_attention(model):
         with torch.inference_mode():
@@ -208,6 +235,7 @@ def export_memgate_to_onnx(
             input_names=["input_ids", "attention_mask"],
             output_names=["admission_logit", "embedding"],
             dynamic_axes={**dynamic_axes, "admission_logit": {0: "batch"}, "embedding": {0: "batch"}},
+            parity_fn=_check_encode_parity,
         )
         _export_onnx_graph(
             conflict_wrapper,
@@ -216,6 +244,7 @@ def export_memgate_to_onnx(
             input_names=["input_ids", "attention_mask"],
             output_names=["conflict_logit"],
             dynamic_axes={**dynamic_axes, "conflict_logit": {0: "batch"}},
+            parity_fn=_check_conflict_parity,
         )
         _export_onnx_graph(
             state_wrapper,
@@ -225,21 +254,6 @@ def export_memgate_to_onnx(
             output_names=["write_logit"],
             dynamic_axes={"state_features": {0: "batch"}, "write_logit": {0: "batch"}},
         )
-
-    def _check_encode_parity(cand_path: Path) -> None:
-        g = ONNXMemGate(cand_path)
-        prob, _, emb = g.predict(dummy_ids.numpy(), dummy_mask.numpy())
-        p_diff = float(np.max(np.abs(pt_prob - prob)))
-        cos_sim = float(np.sum(pt_emb_np[0] * emb[0]))
-        if cos_sim < 0.95 or p_diff > 0.15:
-            raise ValueError(f"ONNX encode parity drift: cos_sim={cos_sim:.4f}, prob_diff={p_diff:.4f}")
-
-    def _check_conflict_parity(cand_path: Path) -> None:
-        g = ONNXMemGate(enc_path, cand_path)
-        c_prob = g.predict_conflict(dummy_ids.numpy(), dummy_mask.numpy())
-        c_diff = float(np.max(np.abs(pt_conf_prob - c_prob)))
-        if c_diff > 0.15:
-            raise ValueError(f"ONNX conflict parity drift: prob_diff={c_diff:.4f}")
 
     if quantize_int8:
         enc_target = _quantize_int8_safe(enc_path, out_dir / "mieu_m1_nano_encode_int8.onnx", parity_fn=_check_encode_parity)
@@ -282,7 +296,7 @@ def main() -> None:
     parser.add_argument("--no-int8", action="store_true")
     args = parser.parse_args()
 
-    model = MemGateModel.from_pretrained(args.checkpoint, map_location="cpu")
+    model = MemGateModel.from_pretrained(args.checkpoint, map_location="cpu", attn_implementation="eager")
     stats = export_memgate_to_onnx(model, args.output_dir, quantize_int8=not args.no_int8)
     print("[export_onnx] Verification:", stats)
 
