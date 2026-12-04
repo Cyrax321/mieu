@@ -83,18 +83,31 @@ class MemGateDataset:
         }
 
 
-def make_memgate_collator(tokenizer: Any, max_length: int = 1024):
+def make_memgate_collator(
+    tokenizer: Any, max_length: int = 1024, pad_to_multiple_of: int | None = 8
+):
     import torch
+
+    def _tokenize(texts: list[str]):
+        try:
+            return tokenizer(
+                texts,
+                padding=True,
+                truncation=True,
+                max_length=max_length,
+                pad_to_multiple_of=pad_to_multiple_of,
+                return_tensors="pt",
+            )
+        except TypeError:
+            return tokenizer(
+                texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
+            )
 
     def collate(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         turns = [b["turn_text"] for b in batch]
         pairs = [b["pair_text"] for b in batch]
-        enc_t = tokenizer(
-            turns, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
-        )
-        enc_p = tokenizer(
-            pairs, padding=True, truncation=True, max_length=max_length, return_tensors="pt"
-        )
+        enc_t = _tokenize(turns)
+        enc_p = _tokenize(pairs)
         return {
             "indices": torch.tensor([b["idx"] for b in batch], dtype=torch.long),
             "input_ids": enc_t["input_ids"],
@@ -173,11 +186,13 @@ class MemCoreSFTDataset:
         }
 
 
-def make_causal_lm_collator(pad_token_id: int):
+def make_causal_lm_collator(pad_token_id: int, pad_to_multiple_of: int | None = 8):
     import torch
 
     def collate(batch: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
         max_len = max(b["input_ids"].size(0) for b in batch)
+        if pad_to_multiple_of and pad_to_multiple_of > 1:
+            max_len = ((max_len + pad_to_multiple_of - 1) // pad_to_multiple_of) * pad_to_multiple_of
         input_ids, attention_mask, labels = [], [], []
         for b in batch:
             pad_len = max_len - b["input_ids"].size(0)
