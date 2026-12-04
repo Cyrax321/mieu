@@ -169,12 +169,20 @@ class MemCoreEngine:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         dtype = torch_dtype or (torch.float16 if self.device == "cuda" else torch.float32)
 
+        if self.device == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+
         self.tokenizer = load_causal_tokenizer(model_or_path, default_backbone=self.config.backbone)
 
-        self.model = AutoModelForCausalLM.from_pretrained(
-            str(model_or_path),
-            torch_dtype=dtype,
-        ).to(self.device)
+        load_kwargs: dict[str, Any] = {"torch_dtype": dtype}
+        if self.device == "cuda":
+            load_kwargs["attn_implementation"] = "sdpa"
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(str(model_or_path), **load_kwargs).to(self.device)
+        except (TypeError, ValueError):
+            load_kwargs.pop("attn_implementation", None)
+            self.model = AutoModelForCausalLM.from_pretrained(str(model_or_path), **load_kwargs).to(self.device)
         self.model.eval()
 
     def _render_prompt(

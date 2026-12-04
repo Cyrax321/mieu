@@ -135,10 +135,16 @@ class MemGateModel(nn.Module):
 
     @classmethod
     def from_pretrained(
-        cls, load_dir: str | Path, encoder: nn.Module | None = None, map_location: str = "cpu"
+        cls,
+        load_dir: str | Path,
+        encoder: nn.Module | None = None,
+        map_location: str = "cpu",
+        attn_implementation: str | None = None,
     ) -> MemGateModel:
         ckpt = torch.load(Path(load_dir) / "memgate.pt", map_location=map_location)
         cfg = MemGateConfig(**ckpt["config"])
+        if attn_implementation is not None:
+            cfg.attn_implementation = attn_implementation
         model = cls(cfg, encoder=encoder)
         model.load_state_dict(ckpt["state_dict"])
         return model

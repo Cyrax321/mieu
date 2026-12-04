@@ -23,23 +23,48 @@ from mieu.memgate import (
 
 @contextmanager
 def _eager_encoder_attention(model: MemGateModel) -> Iterator[None]:
-    """Temporarily switch encoder attention to eager for clean ONNX tracing."""
+    """Temporarily use eager encoder attention so ONNX tracing avoids unpadding/aten::index."""
     encoder = getattr(model, "encoder", None)
-    cfg = getattr(encoder, "config", None)
-    prev_attn = getattr(cfg, "_attn_implementation", None)
-    switched = False
-    if encoder is not None and hasattr(encoder, "set_attn_implementation") and prev_attn not in (None, "eager"):
-        try:
-            encoder.set_attn_implementation("eager")
-            switched = True
-        except Exception:
-            switched = False
+    enc_cfg = getattr(encoder, "config", None)
+    prev_attn = getattr(enc_cfg, "_attn_implementation", None)
+    switched_dynamic = False
+    replaced_encoder = False
+    orig_encoder = encoder
+
+    if encoder is not None and prev_attn not in (None, "eager"):
+        if hasattr(encoder, "set_attn_implementation"):
+            try:
+                encoder.set_attn_implementation("eager")
+                if getattr(getattr(encoder, "config", None), "_attn_implementation", None) == "eager":
+                    switched_dynamic = True
+            except Exception:
+                switched_dynamic = False
+
+        if not switched_dynamic:
+            backbone = getattr(getattr(model, "config", None), "backbone", None)
+            if backbone:
+                try:
+                    from transformers import AutoModel
+
+                    eager_enc = AutoModel.from_pretrained(
+                        backbone,
+                        attn_implementation="eager",
+                        torch_dtype=torch.float32,
+                    )
+                    eager_enc.load_state_dict(encoder.state_dict(), strict=True)
+                    eager_enc.eval()
+                    model.encoder = eager_enc
+                    replaced_encoder = True
+                except Exception as exc:
+                    print(f"[export_onnx] Could not reload {backbone} with eager attention ({exc}); continuing as-is")
     try:
         yield
     finally:
-        if switched and prev_attn is not None:
+        if replaced_encoder and orig_encoder is not None:
+            model.encoder = orig_encoder
+        elif switched_dynamic and prev_attn is not None and orig_encoder is not None:
             try:
-                encoder.set_attn_implementation(prev_attn)
+                orig_encoder.set_attn_implementation(prev_attn)
             except Exception:
                 pass
 
@@ -80,8 +105,12 @@ def _verify_ort_loadable(onnx_path: Path) -> None:
     ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
 
 
-def _quantize_int8_safe(fp32_path: Path, int8_path: Path) -> Path:
-    """Pre-process and dynamically quantize an ONNX model to INT8, verifying ORT loadability."""
+def _quantize_int8_safe(
+    fp32_path: Path,
+    int8_path: Path,
+    parity_fn: Any | None = None,
+) -> Path:
+    """Pre-process and dynamically quantize an ONNX model to INT8, verifying ORT loadability and parity."""
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
     prep_path = fp32_path.with_name(f"{fp32_path.stem}_prep.onnx")
@@ -120,6 +149,8 @@ def _quantize_int8_safe(fp32_path: Path, int8_path: Path) -> Path:
                     weight_type=QuantType.QInt8,
                 )
                 _verify_ort_loadable(int8_path)
+                if parity_fn is not None:
+                    parity_fn(int8_path)
                 return int8_path
             except Exception as exc:
                 last_exc = exc
@@ -132,7 +163,7 @@ def _quantize_int8_safe(fp32_path: Path, int8_path: Path) -> Path:
         if prep_data.exists():
             prep_data.unlink()
 
-    print(f"[export_onnx] WARNING: INT8 quantization failed ORT verification ({last_exc}); using FP32 {fp32_path.name}")
+    print(f"[export_onnx] WARNING: INT8 quantization failed verification ({last_exc}); using FP32 {fp32_path.name}")
     return fp32_path
 
 
@@ -151,7 +182,9 @@ def export_memgate_to_onnx(
     conflict_wrapper = ONNXMemGateConflictWrapper(model).eval()
     state_wrapper = ONNXMemGateStateWrapper(model).eval()
 
-    dummy_ids = torch.randint(0, 100, (1, seq_len), dtype=torch.long)
+    vocab_hi = int(getattr(getattr(getattr(model, "encoder", None), "config", None), "vocab_size", 100) or 100)
+    vocab_lo = 100 if vocab_hi > 1000 else 0
+    dummy_ids = torch.randint(vocab_lo, min(vocab_hi, 2000), (1, seq_len), dtype=torch.long)
     dummy_mask = torch.ones((1, seq_len), dtype=torch.long)
     dummy_state = torch.tensor([[0.5, 0.8, 0.1, 0.2]], dtype=torch.float32)
 
@@ -193,9 +226,24 @@ def export_memgate_to_onnx(
             dynamic_axes={"state_features": {0: "batch"}, "write_logit": {0: "batch"}},
         )
 
+    def _check_encode_parity(cand_path: Path) -> None:
+        g = ONNXMemGate(cand_path)
+        prob, _, emb = g.predict(dummy_ids.numpy(), dummy_mask.numpy())
+        p_diff = float(np.max(np.abs(pt_prob - prob)))
+        cos_sim = float(np.sum(pt_emb_np[0] * emb[0]))
+        if cos_sim < 0.95 or p_diff > 0.15:
+            raise ValueError(f"ONNX encode parity drift: cos_sim={cos_sim:.4f}, prob_diff={p_diff:.4f}")
+
+    def _check_conflict_parity(cand_path: Path) -> None:
+        g = ONNXMemGate(enc_path, cand_path)
+        c_prob = g.predict_conflict(dummy_ids.numpy(), dummy_mask.numpy())
+        c_diff = float(np.max(np.abs(pt_conf_prob - c_prob)))
+        if c_diff > 0.15:
+            raise ValueError(f"ONNX conflict parity drift: prob_diff={c_diff:.4f}")
+
     if quantize_int8:
-        enc_target = _quantize_int8_safe(enc_path, out_dir / "mieu_m1_nano_encode_int8.onnx")
-        conf_target = _quantize_int8_safe(conf_path, out_dir / "mieu_m1_nano_conflict_int8.onnx")
+        enc_target = _quantize_int8_safe(enc_path, out_dir / "mieu_m1_nano_encode_int8.onnx", parity_fn=_check_encode_parity)
+        conf_target = _quantize_int8_safe(conf_path, out_dir / "mieu_m1_nano_conflict_int8.onnx", parity_fn=_check_conflict_parity)
     else:
         enc_target, conf_target = enc_path, conf_path
 

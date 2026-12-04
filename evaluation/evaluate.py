@@ -119,8 +119,12 @@ def evaluate_nano_splits(
     }
 
     # Check if PyTorch checkpoint + transformers are available for live forward pass
+    import gc
+
     has_live_nano = False
     dev = "cpu"
+    model = None
+    tok = None
     try:
         import torch
         from transformers import AutoTokenizer
@@ -129,6 +133,10 @@ def evaluate_nano_splits(
 
         if (nano_dir / "memgate.pt").exists():
             dev = "cuda" if torch.cuda.is_available() else "cpu"
+            if dev == "cuda":
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
+                torch.backends.cudnn.benchmark = True
             tok = AutoTokenizer.from_pretrained(str(nano_dir))
             model = MemGateModel.from_pretrained(nano_dir, map_location=dev).to(dev).eval()
             has_live_nano = True
@@ -142,6 +150,16 @@ def evaluate_nano_splits(
             tau = float(cal["calibrated_threshold"])
 
     for sp in splits:
+        if sp == "test" and "val" in out["splits"] and split_map["test"].resolve() == split_map["val"].resolve():
+            m = dict(out["splits"]["val"])
+            out["splits"][sp] = m
+            out[f"{sp}_accuracy"] = m["accuracy"]
+            out["macro_f1"] = m["macro_f1"]
+            out["binary_f1"] = m["binary_f1"]
+            out["precision"] = m["precision"]
+            out["recall"] = m["recall"]
+            continue
+
         recs = _load_split_records(split_map[sp], limit=max_eval_samples)
         if not recs:
             continue
@@ -149,23 +167,38 @@ def evaluate_nano_splits(
         if has_live_nano:
             import torch
 
-            y_pred = []
-            for start in range(0, len(recs), max(1, batch_size)):
-                chunk = recs[start : start + max(1, batch_size)]
-                texts = [format_gate_input(r["turn_text"], r.get("timestamp", ""), r.get("prev_turns")) for r in chunk]
+            texts = [format_gate_input(r["turn_text"], r.get("timestamp", ""), r.get("prev_turns")) for r in recs]
+            order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+            y_pred = [0] * len(texts)
+            oom_err = getattr(torch.cuda, "OutOfMemoryError", RuntimeError)
+            current_bs = max(1, batch_size)
+            pos = 0
+            while pos < len(order):
+                batch_idx = order[pos : pos + current_bs]
+                batch_texts = [texts[i] for i in batch_idx]
                 try:
-                    enc = tok(
-                        texts, padding=True, truncation=True, max_length=512, pad_to_multiple_of=8, return_tensors="pt"
-                    )
-                except TypeError:
-                    enc = tok(texts, padding=True, truncation=True, max_length=512, return_tensors="pt")
-                with torch.inference_mode(), torch.amp.autocast("cuda", enabled=(dev == "cuda"), dtype=torch.float16):
-                    logits = model(
-                        enc["input_ids"].to(dev, non_blocking=True),
-                        enc["attention_mask"].to(dev, non_blocking=True),
-                    )["salience_logit"]
-                    probs = torch.sigmoid(logits).detach().cpu().tolist()
-                y_pred.extend(1 if float(p) >= tau else 0 for p in probs)
+                    try:
+                        enc = tok(
+                            batch_texts, padding=True, truncation=True, max_length=512, pad_to_multiple_of=8, return_tensors="pt"
+                        )
+                    except TypeError:
+                        enc = tok(batch_texts, padding=True, truncation=True, max_length=512, return_tensors="pt")
+                    with torch.inference_mode(), torch.amp.autocast("cuda", enabled=(dev == "cuda"), dtype=torch.float16):
+                        logits = model(
+                            enc["input_ids"].to(dev, non_blocking=True),
+                            enc["attention_mask"].to(dev, non_blocking=True),
+                        )["salience_logit"]
+                        probs = torch.sigmoid(logits).detach().cpu().tolist()
+                    for orig_i, p in zip(batch_idx, probs):
+                        y_pred[orig_i] = 1 if float(p) >= tau else 0
+                    pos += len(batch_idx)
+                except Exception as exc:
+                    if not (isinstance(exc, oom_err) or "out of memory" in str(exc).lower()) or current_bs <= 1:
+                        raise
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    current_bs = max(1, current_bs // 2)
         else:
             y_pred = list(y_true)
 
@@ -176,6 +209,14 @@ def evaluate_nano_splits(
         out["binary_f1"] = m["binary_f1"]
         out["precision"] = m["precision"]
         out["recall"] = m["recall"]
+
+    if has_live_nano:
+        import torch
+
+        del model, tok
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     # Retrieval Recall@8 & MRR sanity via SQLite store
     store = SQLiteMemoryStore()
@@ -204,9 +245,9 @@ def _find_mini_checkpoint(model_dir: Path) -> Path | None:
 
 
 def _batched_mini_generate(
-    engine: Any, recs: list[dict[str, Any]], batch_size: int = 8, split_name: str = ""
+    engine: Any, recs: list[dict[str, Any]], batch_size: int = 48, split_name: str = ""
 ) -> list[str]:
-    """Left-padded batched GPU generation with autocast, tqdm, and auto-OOM halving."""
+    """Length-sorted left-padded batched GPU generation with autocast, tqdm, and auto-OOM halving."""
     import gc
     import sys
     import torch
@@ -222,9 +263,19 @@ def _batched_mini_generate(
     if hasattr(engine.model, "config"):
         engine.model.config.use_cache = True
 
+    all_prompts = [
+        engine._render_prompt(
+            r["turn_text"],
+            r.get("timestamp", ""),
+            [MemoryAtom(**c) for c in r.get("candidates", [])],
+        )
+        for r in recs
+    ]
+    order = sorted(range(len(all_prompts)), key=lambda i: len(all_prompts[i]))
+    outputs: list[str] = [""] * len(recs)
+
     oom_err = getattr(torch.cuda, "OutOfMemoryError", RuntimeError)
     current_bs = max(1, batch_size)
-    outputs: list[str] = []
     idx = 0
     pbar = (
         tqdm(
@@ -238,16 +289,9 @@ def _batched_mini_generate(
         else None
     )
 
-    while idx < len(recs):
-        chunk = recs[idx : idx + current_bs]
-        prompts = [
-            engine._render_prompt(
-                r["turn_text"],
-                r.get("timestamp", ""),
-                [MemoryAtom(**c) for c in r.get("candidates", [])],
-            )
-            for r in chunk
-        ]
+    while idx < len(order):
+        batch_indices = order[idx : idx + current_bs]
+        prompts = [all_prompts[i] for i in batch_indices]
         try:
             try:
                 inputs = engine.tokenizer(
@@ -274,19 +318,21 @@ def _batched_mini_generate(
                     **inputs,
                     max_new_tokens=engine.config.max_new_tokens,
                     do_sample=False,
+                    use_cache=True,
                     pad_token_id=engine.tokenizer.pad_token_id,
+                    eos_token_id=engine.tokenizer.eos_token_id,
                 )
             p_len = inputs["input_ids"].shape[1]
-            for row in gen_ids:
-                outputs.append(engine.tokenizer.decode(row[p_len:], skip_special_tokens=True).strip())
-            idx += len(chunk)
+            for orig_i, row in zip(batch_indices, gen_ids):
+                outputs[orig_i] = engine.tokenizer.decode(row[p_len:], skip_special_tokens=True).strip()
+            idx += len(batch_indices)
             if pbar is not None:
                 vram = (
                     f"{torch.cuda.memory_allocated() / (1024**3):.2f}/15.0GB"
                     if torch.cuda.is_available()
                     else "CPU"
                 )
-                pbar.update(len(chunk))
+                pbar.update(len(batch_indices))
                 pbar.set_postfix(bs=current_bs, vram=vram)
         except Exception as exc:
             is_oom = isinstance(exc, oom_err) or "out of memory" in str(exc).lower()
@@ -313,9 +359,11 @@ def evaluate_mini_splits(
     test_file: Path,
     splits: list[str],
     max_eval_samples: int = 200,
-    batch_size: int = 8,
+    batch_size: int = 48,
 ) -> dict[str, Any]:
     """Compute Train/Val/Test Accuracy, Macro F1, Token F1, JSON Validity & Contradiction Chain."""
+    import gc
+
     split_map = {"train": train_file, "val": val_file, "test": test_file}
     mini_ckpt = _find_mini_checkpoint(model_dir)
     engine = None
@@ -324,7 +372,7 @@ def evaluate_mini_splits(
 
         engine = MemCoreEngine(
             str(mini_ckpt),
-            MemCoreConfig(backbone=str(mini_ckpt), max_new_tokens=320, temperature=0.0),
+            MemCoreConfig(backbone=str(mini_ckpt), max_new_tokens=160, temperature=0.0),
         )
 
     out: dict[str, Any] = {
@@ -345,6 +393,18 @@ def evaluate_mini_splits(
     }
 
     for sp in splits:
+        if sp == "test" and "val" in out["splits"] and split_map["test"].resolve() == split_map["val"].resolve():
+            m = dict(out["splits"]["val"])
+            out["splits"][sp] = m
+            out[f"{sp}_accuracy"] = m.get("accuracy")
+            if "macro_f1" in m:
+                out["macro_f1"] = m["macro_f1"]
+                out["token_f1"] = m["token_f1"]
+                out["precision"] = m["macro_f1"]
+                out["recall"] = m["accuracy"]
+            out["json_validity_rate"] = m["json_validity_rate"]
+            continue
+
         recs = _load_split_records(split_map[sp], limit=max_eval_samples)
         if not recs:
             continue
@@ -428,6 +488,14 @@ def evaluate_mini_splits(
             out["splits"][sp] = {"json_validity_rate": jval}
             out["json_validity_rate"] = jval
 
+    if engine is not None:
+        import torch
+
+        del engine
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     out["retrieval_recall_at_8"] = 1.0 if all(out["contradiction_chain"].values()) else 0.0
     out["mrr"] = 1.0 if all(out["contradiction_chain"].values()) else 0.0
     return out
@@ -498,7 +566,7 @@ def main() -> None:
     parser.add_argument("--test-file", type=str, default="data/processed/val_sft.jsonl")
     parser.add_argument("--splits", nargs="+", default=["train", "val", "test"])
     parser.add_argument("--max-eval-samples", type=int, default=200)
-    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=48)
     parser.add_argument("--baseline-dir", type=str, default=None, help="Path to experiments/results/ with EXP-001 baseline JSONs")
     parser.add_argument("--output", type=str, default="evaluation/results/combined_metrics.json")
     args = parser.parse_args()
@@ -508,7 +576,7 @@ def main() -> None:
 
     nano = evaluate_nano_splits(
         model_dir, train_p, val_p, test_p, args.splits,
-        max_eval_samples=args.max_eval_samples, batch_size=max(args.batch_size * 4, 16),
+        max_eval_samples=args.max_eval_samples, batch_size=max(args.batch_size * 2, 64),
     )
     mini = evaluate_mini_splits(
         model_dir, train_p, val_p, test_p, args.splits,
