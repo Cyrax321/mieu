@@ -164,15 +164,28 @@ def main() -> None:
             model.enable_input_require_grads()
 
     records = load_jsonl(args.dpo_file)
+    dpo_path = Path(args.dpo_file)
+    offline_dpo_path = dpo_path.with_name("train_dpo.jsonl")
+    if dpo_path.name == "vodpo_pairs.jsonl" and len(records) < 400 and offline_dpo_path.exists():
+        offline_recs = load_jsonl(offline_dpo_path)
+        on_policy_mult = 3 if len(records) > 0 else 1
+        blended = (records * on_policy_mult) + offline_recs
+        print(
+            f"[MemCore-DPO] Blended {len(records)}x{on_policy_mult} on-policy VO-DPO pairs "
+            f"+ {len(offline_recs)} offline contrastive pairs -> {len(blended)} total pairs."
+        )
+        records = blended
+
     optimizer = make_fused_adamw(
         [p for p in model.parameters() if p.requires_grad],
         lr=dpo_cfg["learning_rate"],
         weight_decay=dpo_cfg.get("weight_decay", 0.01),
     )
-    micro_bs = max(1, int(dpo_cfg.get("micro_batch_size", 4)))
-    grad_accum = max(1, int(dpo_cfg.get("gradient_accumulation_steps", 8)))
+    micro_bs = max(1, int(dpo_cfg.get("micro_batch_size", 2)))
+    grad_accum = max(1, int(dpo_cfg.get("gradient_accumulation_steps", 4)))
     n_batches = (len(records) + micro_bs - 1) // micro_bs
-    total_steps = max(1, (n_batches // grad_accum) * dpo_cfg["epochs"])
+    steps_per_epoch = max(1, (n_batches + grad_accum - 1) // grad_accum)
+    total_steps = max(1, steps_per_epoch * dpo_cfg["epochs"])
     if args.max_steps > 0:
         total_steps = min(total_steps, args.max_steps)
     scheduler = get_cosine_schedule_with_warmup(
@@ -251,12 +264,13 @@ def main() -> None:
                 loss = losses["total_loss"] / grad_accum
 
             scaler.scale(loss).backward()
-            if (step_idx + 1) % grad_accum == 0:
+            is_last_batch = (step_idx + 1) == n_batches
+            if (step_idx + 1) % grad_accum == 0 or is_last_batch:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), dpo_cfg["max_grad_norm"])
                 scaler.step(optimizer)
                 scaler.update()
-                optimizer.zero_grad()
+                optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
                 global_step += 1
 

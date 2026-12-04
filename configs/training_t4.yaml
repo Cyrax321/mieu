@@ -48,11 +48,11 @@ memcore_dpo:
   sft_reg_lambda: 0.05
   epochs: 1
   micro_batch_size: 2
-  gradient_accumulation_steps: 16
+  gradient_accumulation_steps: 4
   learning_rate: 2.0e-5
   warmup_ratio: 0.10
   max_grad_norm: 1.0
   max_seq_length: 1024
-  eval_steps: 50
-  save_steps: 50
+  eval_steps: 25
+  save_steps: 25
   output_dir: "checkpoints/memcore-600m-dpo"
