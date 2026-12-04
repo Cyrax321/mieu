@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 if TYPE_CHECKING:
     import torch
@@ -86,18 +86,41 @@ def format_chat_messages(
     return msgs
 
 
+def _load_tokenizer_compat(target: str) -> Any:
+    """Load AutoTokenizer while handling legacy/v5 extra_special_tokens list-vs-dict mismatches."""
+    import json
+    from transformers import AutoTokenizer
+
+    try:
+        return AutoTokenizer.from_pretrained(target)
+    except AttributeError as exc:
+        if "keys" not in str(exc):
+            raise
+        p = Path(target)
+        extra_map: dict[str, str] = {}
+        cfg_path = p / "tokenizer_config.json"
+        if p.is_dir() and cfg_path.exists():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                raw_extra = cfg.get("extra_special_tokens")
+                if isinstance(raw_extra, list):
+                    extra_map = {str(t): str(t) for t in raw_extra}
+            except (json.JSONDecodeError, OSError):
+                pass
+        return AutoTokenizer.from_pretrained(target, extra_special_tokens=extra_map)
+
+
 def load_causal_tokenizer(
     model_or_path: str | Path,
     default_backbone: str = "Qwen/Qwen3-0.6B",
 ):
     """Load tokenizer from checkpoint dir, falling back to adapter base_model or Qwen/Qwen3-0.6B."""
     import json
-    from transformers import AutoTokenizer
 
     path = Path(model_or_path)
     try:
-        tok = AutoTokenizer.from_pretrained(str(model_or_path))
-    except (ValueError, OSError):
+        tok = _load_tokenizer_compat(str(model_or_path))
+    except (ValueError, OSError, AttributeError, TypeError) as first_err:
         candidates: list[str] = []
         adapter_cfg = path / "adapter_config.json"
         if adapter_cfg.exists():
@@ -111,16 +134,16 @@ def load_causal_tokenizer(
             if cand and str(cand) != str(model_or_path) and str(cand) not in candidates:
                 candidates.append(str(cand))
 
-        last_err: Exception | None = None
+        last_err: Exception | None = first_err
         tok = None
         for fallback in candidates:
             if fallback == str(model_or_path):
                 continue
             try:
                 print(f"[MemCore] Checkpoint tokenizer incomplete at {path}; loading from {fallback}")
-                tok = AutoTokenizer.from_pretrained(fallback)
+                tok = _load_tokenizer_compat(fallback)
                 break
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError, AttributeError, TypeError) as exc:
                 last_err = exc
         if tok is None:
             raise last_err if last_err is not None else RuntimeError(f"Failed to load tokenizer from {model_or_path}")
