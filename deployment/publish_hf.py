@@ -159,8 +159,23 @@ def upload_folder_with_retry(
             time.sleep(2 ** attempt)
 
 
+def resolve_hf_namespace(hf_namespace: str | None = None, token: str | None = None) -> str | None:
+    """Resolve HF username/org from explicit arg, HF_NAMESPACE env, or HF_TOKEN whoami()."""
+    ns = (hf_namespace or os.environ.get("HF_NAMESPACE") or "").strip()
+    if ns:
+        return ns
+    hf_token = (token or os.environ.get("HF_TOKEN") or "").strip()
+    if not hf_token:
+        return None
+    from huggingface_hub import HfApi
+
+    info = HfApi(token=hf_token).whoami()
+    resolved = str(info.get("name") or "").strip()
+    return resolved or None
+
+
 def publish_mieu_to_hf(
-    hf_namespace: str,
+    hf_namespace: str | None = None,
     release_dir: str | Path = "outputs/mieu_release",
     token: str | None = None,
     private: bool = False,
@@ -174,13 +189,19 @@ def publish_mieu_to_hf(
     from huggingface_hub import HfApi
 
     api = HfApi(token=hf_token)
+    resolved_ns = (hf_namespace or os.environ.get("HF_NAMESPACE") or "").strip()
+    if not resolved_ns:
+        resolved_ns = str(api.whoami().get("name") or "").strip()
+        if not resolved_ns:
+            raise RuntimeError("Could not resolve Hugging Face username from HF_TOKEN; set HF_NAMESPACE explicitly.")
+        print(f"[publish_hf] Auto-resolved HF_NAMESPACE={resolved_ns} from HF_TOKEN")
     published: list[str] = []
 
     for variant in ("MIEU-M1-Nano", "MIEU-M1-Mini"):
         stage_dir = stage_isolated_hf_bundle(variant, release_dir=release_dir)
         if stage_dir is None:
             continue
-        repo_id = f"{hf_namespace}/{variant}"
+        repo_id = f"{resolved_ns}/{variant}"
         api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
         upload_folder_with_retry(api, stage_dir, repo_id, path_in_repo=".")
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -192,7 +213,12 @@ def publish_mieu_to_hf(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Publish isolated MIEU models to HF Hub")
-    parser.add_argument("--namespace", type=str, required=True, help="HF username or org")
+    parser.add_argument(
+        "--namespace",
+        type=str,
+        default=None,
+        help="HF username or org (defaults to HF_NAMESPACE or auto-detected from HF_TOKEN)",
+    )
     parser.add_argument("--release-dir", type=str, default="outputs/mieu_release")
     parser.add_argument("--token", type=str, default=None, help="HF_TOKEN (or set env HF_TOKEN)")
     parser.add_argument("--private", action="store_true")
