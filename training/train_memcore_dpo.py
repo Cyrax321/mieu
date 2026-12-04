@@ -17,7 +17,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedul
 
 from mieu.data.datasets import load_jsonl
 from mieu.losses import dpo_with_sft_loss
-from mieu.memcore import format_chat_messages
+from mieu.memcore import format_chat_messages, load_causal_tokenizer
 from mieu.schema import MemoryAtom
 
 
@@ -140,9 +140,7 @@ def main() -> None:
     use_fp16 = device == "cuda" and hw_cfg["precision"] == "fp16"
     dtype = torch.float16 if use_fp16 else torch.float32
 
-    tokenizer = AutoTokenizer.from_pretrained(args.sft_checkpoint)
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer = load_causal_tokenizer(args.sft_checkpoint)
 
     from training._accel import (
         cast_trainable_params_fp32,

@@ -69,7 +69,8 @@ def export_mieu_m1_mini_variants(
 ) -> dict[str, Any]:
     """Export MIEU-M1-Mini native HF root + FP32, FP16, and GGUF (Q4_K_M, Q8_0)."""
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM
+    from mieu.memcore import load_causal_tokenizer
 
     ckpt = Path(checkpoint_dir)
     out_root = Path(output_root)
@@ -94,7 +95,7 @@ def export_mieu_m1_mini_variants(
     else:
         base_model = AutoModelForCausalLM.from_pretrained(str(ckpt), torch_dtype=torch.float16)
 
-    tok = AutoTokenizer.from_pretrained(str(ckpt))
+    tok = load_causal_tokenizer(ckpt)
     base_model.save_pretrained(str(out_root))
     tok.save_pretrained(str(out_root))
     base_model.save_pretrained(str(fp16_dir))

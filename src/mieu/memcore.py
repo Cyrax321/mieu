@@ -86,6 +86,34 @@ def format_chat_messages(
     return msgs
 
 
+def load_causal_tokenizer(
+    model_or_path: str | Path,
+    default_backbone: str = "Qwen/Qwen3-0.6B",
+):
+    """Load tokenizer from checkpoint dir, falling back to adapter base_model or default_backbone."""
+    import json
+    from transformers import AutoTokenizer
+
+    path = Path(model_or_path)
+    try:
+        tok = AutoTokenizer.from_pretrained(str(model_or_path))
+    except (ValueError, OSError):
+        fallback = default_backbone
+        adapter_cfg = path / "adapter_config.json"
+        if adapter_cfg.exists():
+            try:
+                base_name = json.loads(adapter_cfg.read_text(encoding="utf-8")).get("base_model_name_or_path")
+                if base_name:
+                    fallback = str(base_name)
+            except (json.JSONDecodeError, OSError):
+                pass
+        print(f"[MemCore] Checkpoint tokenizer incomplete at {path}; loading from {fallback}")
+        tok = AutoTokenizer.from_pretrained(fallback)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    return tok
+
+
 class MemCoreEngine:
     """PyTorch/Transformers inference engine for MemCore-600M."""
 
@@ -97,15 +125,13 @@ class MemCoreEngine:
         torch_dtype: torch.dtype | None = None,
     ) -> None:
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoModelForCausalLM
 
         self.config = config or MemCoreConfig()
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         dtype = torch_dtype or (torch.float16 if self.device == "cuda" else torch.float32)
 
-        self.tokenizer = AutoTokenizer.from_pretrained(str(model_or_path))
-        if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.tokenizer = load_causal_tokenizer(model_or_path, default_backbone=self.config.backbone)
 
         self.model = AutoModelForCausalLM.from_pretrained(
             str(model_or_path),
