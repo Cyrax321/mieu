@@ -1,71 +1,81 @@
 # MIEU (`MIEU-M1-Nano` & `MIEU-M1-Mini`)
 
-**MIEU** is an open-weight, Apache-2.0 bi-temporal agent memory model family designed for consumer CPU and edge deployment.
-
-## Models
-
-| Model | Params | Backbone | Role |
-| :--- | :---: | :--- | :--- |
-| **`MIEU-M1-Nano`** | 149M | `Alibaba-NLP/gte-modernbert-base` (CLS) | Stage-1a salience gate, Stage-1.5 conflict reranker, Stage-1b state-conditioned novelty gate, 256-d retriever |
-| **`MIEU-M1-Mini`** | 0.75B total | `MIEU-M1-Nano` + `Qwen/Qwen3-0.6B` | End-to-end bi-temporal memory consolidator emitting `ADD \| UPDATE \| DELETE \| NOOP` in canonical `E-R-V-T` schema |
-
-## Hugging Face Repository Structure
-
-`MIEU-M1-Nano` and `MIEU-M1-Mini` are published to **two strictly isolated Hugging Face repositories**:
-
-- **`<namespace>/MIEU-M1-Nano`**:
-  - Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `memgate.pt`, `calibrated_thresholds.json`), `manifest.json`, `LICENSE`, `README.md`
-  - Subfolders: `fp32/`, `fp16/`, `onnx-int8/` (`mieu_m1_nano_encode_fp32.onnx`, `mieu_m1_nano_encode_int8.onnx`, `mieu_m1_nano_conflict_fp32.onnx`, `mieu_m1_nano_conflict_int8.onnx`, `mieu_m1_nano_state_gate.onnx`), `evaluation/` (`nano_metrics.json`), `logs/`, `configs/`
-- **`<namespace>/MIEU-M1-Mini`**:
-  - Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `generation_config.json`), `manifest.json`, `LICENSE`, `README.md`
-  - Subfolders: `fp32/`, `fp16/`, `gguf/` (`MIEU-M1-Mini-Q4_K_M.gguf`, `MIEU-M1-Mini-Q8_0.gguf`), `evaluation/` (`mini_metrics.json`), `logs/`, `configs/`
-
-## Export Formats
-
-| Format | Nano | Mini |
-|:-------|:----:|:----:|
-| Native HF (`model.safetensors`) | ✅ | ✅ |
-| FP32 | ✅ | ✅ |
-| FP16 | ✅ | ✅ |
-| ONNX INT8 | ✅ | — |
-| GGUF (Q4_K_M, Q8_0) | — | ✅ |
-
-## Training Dataset Mixture
-
-Protected by a 13-gram `ContaminationFirewall` against held-out benchmarks (`LoCoMo`, `LongMemEval`, `MemoryAgentBench`):
-- ~40% `nayohan/multi_session_chat` (`train`)
-- ~25% `AlekseyKorshuk/persona-chat` (`train`)
-- ~15% `YuWangX/Memalpha-full` (`train`, excluding `icl_*` and `lme_*`)
-- ~20% `MemSynth` (surgical `UPDATE`, soft `DELETE`, relative-to-absolute date resolution, redundant-fact `NOOP`s)
-
-## Colab T4 Training Pipeline
-
-The 10-cell [notebooks/mieu_m1_colab_t4.ipynb](notebooks/mieu_m1_colab_t4.ipynb) runs the complete pipeline on a free Colab T4:
-
-1. Mount Drive & configure secrets
-2. Clone repo & install deps
-3. Unit tests & real-dataset smoke test
-4. Full dataset preparation (350 convs, real + synthetic)
-5. Pre-training baselines (EXP-001: B0/B1 on LoCoMo, LongMemEval-S)
-6. Train MIEU-M1-Nano (Phase A encoder + Phase B state_gate)
-7. Train MIEU-M1-Mini (SFT → VO-DPO pairs → DPO)
-8. Setup `llama.cpp` & export all formats (Native HF, FP32, FP16, ONNX-INT8, GGUF)
-9. Full evaluation with baseline comparison table
-10. Automated HF Hub publishing (two isolated repos)
-
-All artifacts (checkpoints, outputs, logs, evaluation, experiments, configs, code_snapshot) are synced to Google Drive via `DriveSyncManager`.
-
+[![Hugging Face Nano](https://img.shields.io/badge/🤗%20Hugging%20Face-MIEU--M1--Nano-blue)](https://huggingface.co/Cyrax321/MIEU-M1-Nano)
+[![Hugging Face Mini](https://img.shields.io/badge/🤗%20Hugging%20Face-MIEU--M1--Mini-green)](https://huggingface.co/Cyrax321/MIEU-M1-Mini)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Cyrax321/mieu/blob/main/notebooks/mieu_m1_colab_t4.ipynb)
+[![License](https://img.shields.io/badge/License-Apache_2.0-lightgrey.svg)](LICENSE)
+
+**MIEU** is an open-weight, Apache-2.0 bi-temporal agent memory model family designed for consumer CPU, edge, and low-VRAM GPU deployment. Instead of stuffing full conversation logs into context or overwriting facts destructively, MIEU decouples fast memory gating and hybrid retrieval (**MIEU-M1-Nano**) from structured bi-temporal state consolidation (**MIEU-M1-Mini**).
+
+## Released Models
+
+| Model | Category | Size | Formats | Hugging Face |
+|:------|:---------|:----:|:--------|:-------------|
+| **[`MIEU-M1-Nano`](https://huggingface.co/Cyrax321/MIEU-M1-Nano)** | Gatekeeper, Conflict Reranker & Dense Bi-Encoder | `149M` | FP32, FP16, ONNX | [Cyrax321/MIEU-M1-Nano](https://huggingface.co/Cyrax321/MIEU-M1-Nano) |
+| **[`MIEU-M1-Mini`](https://huggingface.co/Cyrax321/MIEU-M1-Mini)** | Causal Bi-Temporal Consolidator (`E-R-V-T-v1`) | `600M` (`749M` pipeline) | FP32, FP16, GGUF (`F16`, `Q4_K_M`, `Q8_0`) | [Cyrax321/MIEU-M1-Mini](https://huggingface.co/Cyrax321/MIEU-M1-Mini) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    T["Turn + Timestamp + Context"] --> S1a["Stage 1a: MIEU-M1-Nano Salience & 256-d Bi-Encoder"]
+    S1a -->|"e(x)"| RET["SQLite Hybrid Store (BM25 + Dense RRF, k=12)"]
+    RET -->|"Top-12 candidates"| S15["Stage 1.5: MIEU-M1-Nano Conflict Reranker"]
+    S15 -->|"Top-5 reranked + max conflict"| S1b["Stage 1b: 4-d State-Conditioned Novelty MLP"]
+    S1b -->|"p_write < tau"| SKIP["Skip (NOOP)"]
+    S1b -->|"p_write >= tau"| MINI["Stage 2: MIEU-M1-Mini (ADD / UPDATE / DELETE / NOOP)"]
+    MINI --> VER["Schema & Temporal Consistency Verifier"]
+    VER --> DB["Bi-Temporal SQLite Store (t_valid, t_invalid, t_ingested)"]
+```
+
+- **Stage 1a (`salience_head` & `embedding_proj`)**: Scores turn salience and projects `768`-d CLS hidden states to `256`-d L2-normalized embeddings.
+- **Stage 1.5 (`conflict_head`)**: Cross-scores `(turn, candidate)` pairs to surface contradictions and rerank retrieved atoms.
+- **Stage 1b (`state_gate_head`)**: A `4 -> 16 -> 1` GELU MLP conditioning write admission on both salience and store state to skip redundant writes.
+- **Stage 2 (`MIEU-M1-Mini`)**: Emits deterministic `E-R-V-T-v1` JSON operations (`ADD`, `UPDATE`, `DELETE`, `NOOP`) with soft invalidation (`t_invalid <- t_turn`) for point-in-time queries.
+
+## Mathematical Formulation
+
+### 1. Hybrid RRF Retrieval & Conflict Reranking
+The SQLite store fuses FTS5 BM25 ranks $r_{\text{bm25}}(d)$ and dense cosine ranks $r_{\text{dense}}(d)$ ($k=60$, $w_{\text{bm25}}=0.4$, $w_{\text{dense}}=0.6$), then reranks the top-12 candidates using pairwise conflict probability ($w_{\text{rrf}}=0.7$, $w_{\text{conf}}=0.3$):
+
+$$\text{RRF}(d) = \frac{w_{\text{bm25}}}{k + r_{\text{bm25}}(d)} + \frac{w_{\text{dense}}}{k + r_{\text{dense}}(d)}, \qquad \text{Score}(x, c) = w_{\text{rrf}} \cdot \widehat{\text{RRF}}(c) + w_{\text{conf}} \cdot p_{\text{conf}}(x, c)$$
+
+### 2. State-Conditioned Novelty Gate (Stage 1b)
+
+$$\mathbf{z} = \big[\ell_{\text{sal}}, \; \max_k \mathbf{e}(x)^\top \mathbf{e}(c_k), \; \max_k p_{\text{conf}}(x, c_k), \; \Delta_{\text{sim}}\big] \in \mathbb{R}^{4}, \qquad p_{\text{write}} = \sigma\big(\text{MLP}_{4\to 16\to 1}(\mathbf{z})\big)$$
+
+### 3. Multi-Task Training Objectives
+- **MIEU-M1-Nano (`MemGateMultiTaskLoss`)**: Asymmetric Focal Loss ($\alpha=0.65, \gamma=2.0$) for salience and state gating, BCE for conflict scoring, in-batch InfoNCE ($\tau=0.05$) for retrieval, and cosine teacher anchor ($w_{\text{anc}}=0.25$):
+
+$$\mathcal{L}_{\text{Nano}} = \mathcal{L}_{\text{Focal}}^{\text{sal}} + \mathcal{L}_{\text{Focal}}^{\text{sg}} + 0.5\,\mathcal{L}_{\text{BCE}}^{\text{conf}} + 0.5\,\mathcal{L}_{\text{InfoNCE}} + 0.25\,\mathcal{L}_{\text{Anchor}}$$
+
+- **MIEU-M1-Mini (`dpo_with_sft_loss`)**: Contrastive DPO ($\beta=0.1$) over offline + on-policy VO-DPO pairs with auxiliary SFT NLL regularization ($\lambda_{\text{SFT}}=0.05$):
+
+$$\mathcal{L}_{\text{DPO+SFT}}(\theta) = -\mathbb{E}_{(x, y_w, y_l)}\!\left[\log \sigma\!\left(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{SFT}}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{SFT}}(y_l \mid x)}\right)\right] + \lambda_{\text{SFT}} \, \mathcal{L}_{\text{NLL}}(\pi_\theta; y_w \mid x)$$
 
 ## Quickstart
 
+### Run Directly from Hugging Face
+```bash
+# llama.cpp (MIEU-M1-Mini Q4_K_M, ~373 MiB)
+llama-cli -hf Cyrax321/MIEU-M1-Mini:Q4_K_M -p "<turn prompt>" -n 160 --temp 0
+
+# Ollama
+ollama run hf.co/Cyrax321/MIEU-M1-Mini:Q4_K_M
+```
+
+### Local Development, Evaluation & CLI
 ```bash
 pip install -e ".[train,export,eval,dev]"
 
-# Standalone Evaluation (run anytime, with baseline comparison)
+# Run unit tests
+PYTHONPATH=src:. pytest -v
+
+# Standalone Evaluation (with baseline comparison)
 PYTHONPATH=src:. python3 evaluation/evaluate.py \
   --model-dir outputs/mieu_release \
   --splits train val test \
+  --batch-size 48 \
   --baseline-dir experiments/results \
   --output evaluation/results/combined_metrics.json
 
@@ -74,6 +84,39 @@ mieu --db memory.sqlite add --relation lives_in --value Seattle --t-valid 2025-0
 mieu --db memory.sqlite query "Where does the user live?" --active-only
 ```
 
-## License
+## Colab T4 Pipeline
 
-Apache-2.0
+The 10-cell [notebooks/mieu_m1_colab_t4.ipynb](notebooks/mieu_m1_colab_t4.ipynb) reproduces the full pipeline end-to-end on a Colab T4:
+
+1. Mount Drive & configure secrets
+2. Clone repo & install deps
+3. Unit tests & real-dataset smoke test
+4. Full dataset preparation (350 convs, real + synthetic)
+5. Pre-training baselines (`EXP-001`: B0/B1 on LoCoMo, LongMemEval-S)
+6. Train `MIEU-M1-Nano` (Phase A encoder + Phase B `state_gate`)
+7. Train `MIEU-M1-Mini` (SFT -> VO-DPO pairs -> Contrastive DPO)
+8. Setup `llama.cpp` & export all formats (HF, FP32, FP16, ONNX, GGUF)
+9. Full batched evaluation with baseline comparison chart
+10. Automated Hugging Face Hub publishing (isolated `Cyrax321/MIEU-M1-Nano` & `Cyrax321/MIEU-M1-Mini` repos)
+
+---
+
+## Technical Details & Backbones
+
+| Component | Details |
+|:----------|:--------|
+| **MIEU-M1-Nano Backbone** | `Alibaba-NLP/gte-modernbert-base` (`768`-d CLS -> `256`-d projection, `1024` max tokens, AdamW `lr=3e-5`, `3` epochs) |
+| **MIEU-M1-Mini Backbone** | `Qwen/Qwen3-0.6B` (`2048` max tokens, non-thinking mode; LoRA SFT `r=32, alpha=64` + Contrastive DPO `beta=0.1, lambda=0.05`) |
+| **Training Dataset Mixture** | `nayohan/multi_session_chat`, `AlekseyKorshuk/persona-chat`, `YuWangX/Memalpha-full` (excluding `icl_*`/`lme_*`), and `MemSynth`, guarded by 13-gram `ContaminationFirewall` against held-out benchmarks |
+| **License** | Apache-2.0 |
+
+## Citation
+
+```bibtex
+@software{mieu_m1_2026,
+  title={MIEU-M1: Lightweight Bi-Temporal Agent Memory Models},
+  author={Cyrax321},
+  year={2026},
+  url={https://github.com/Cyrax321/mieu}
+}
+```
