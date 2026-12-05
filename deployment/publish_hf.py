@@ -57,20 +57,45 @@ def build_hf_model_card(
 
     if model_name == "MIEU-M1-Nano":
         return f"""---
+language:
+  - en
 license: apache-2.0
 library_name: transformers
+pipeline_tag: feature-extraction
+base_model:
+  - {backbone}
+base_model_relation: finetune
+datasets:
+  - nayohan/multi_session_chat
+  - AlekseyKorshuk/persona-chat
+  - YuWangX/Memalpha-full
 tags:
   - mieu
   - agent-memory
   - bi-temporal
+  - long-term-memory
+  - rag
+  - embeddings
   - retrieval
   - reranker
   - onnx
+  - onnxruntime
+  - modernbert
+  - edge-ai
+  - small-language-model
 ---
 
 # MIEU-M1-Nano
 
-**MIEU-M1-Nano** is the lightweight encoder-side gatekeeper, dense bi-encoder, and conflict reranker of the **MIEU** bi-temporal agent memory architecture. It filters conversational turns before expensive LLM consolidation, retrieves relevant historical memory atoms via hybrid lexical/dense search, scores candidate contradictions, and gates redundant writes in a single compact model.
+**MIEU-M1-Nano** is the lightweight encoder-side gatekeeper, dense bi-encoder, and conflict reranker of the **MIEU** bi-temporal agent memory architecture. It filters conversational turns before expensive LLM consolidation, retrieves relevant historical memory atoms via hybrid lexical/dense search, scores candidate contradictions, and gates redundant writes in a single compact `149M` model.
+
+## MIEU-M1 Model Family
+
+| Model | Role | Size | Formats | Link |
+|:------|:-----|:-----|:--------|:-----|
+| **MIEU-M1-Nano** (this repo) | Gatekeeper, Conflict Reranker & Bi-Encoder | `149M` | FP32, FP16, ONNX | [`Cyrax321/MIEU-M1-Nano`](https://huggingface.co/Cyrax321/MIEU-M1-Nano) |
+| **MIEU-M1-Mini** | Bi-Temporal JSON Consolidator (`E-R-V-T-v1`) | `600M` (`749M` pipeline) | FP32, FP16, GGUF | [`Cyrax321/MIEU-M1-Mini`](https://huggingface.co/Cyrax321/MIEU-M1-Mini) |
+| **Source Code & Pipeline** | Training, SQLite Bi-Temporal Store & Eval | — | Python (`Apache-2.0`) | [`github.com/Cyrax321/mieu`](https://github.com/Cyrax321/mieu) |
 
 ## Model Summary
 
@@ -130,8 +155,23 @@ $$\\mathcal{{L}}_{{\\text{{Anchor}}}} = 1 - \\cos(\\mathbf{{h}}_{{\\text{{cls}}}
 
 {eval_section}
 
-## Usage
+## Quick Start
 
+### With `transformers` (no extra repo required)
+```python
+import torch
+from transformers import AutoModel, AutoTokenizer
+
+repo_id = "Cyrax321/MIEU-M1-Nano"
+tokenizer = AutoTokenizer.from_pretrained(repo_id)
+encoder = AutoModel.from_pretrained(repo_id).eval()
+
+inputs = tokenizer("I moved from Austin to Seattle today.", return_tensors="pt")
+with torch.inference_mode():
+    cls_emb = encoder(**inputs).last_hidden_state[:, 0]
+```
+
+### With Full MIEU Pipeline ([github.com/Cyrax321/mieu](https://github.com/Cyrax321/mieu))
 ```python
 from mieu.memgate import MemGateModel
 
@@ -145,26 +185,65 @@ gate = MemGateModel.from_pretrained("Cyrax321/MIEU-M1-Nano", map_location="cpu")
 | Detail | Value |
 |:-------|:------|
 | **Base Backbone** | `{backbone}` |
+| **Training Datasets** | `nayohan/multi_session_chat`, `AlekseyKorshuk/persona-chat`, `YuWangX/Memalpha-full`, MIEU MemSynth |
 | **Training Precision & Profile** | FP16 (`sdpa` attention, seed `42`) |
 | **Optimizer & Schedule** | AdamW (`lr=3e-5`, `weight_decay=0.01`, `warmup_ratio=0.10`, `3` epochs, eff. batch `64`) |
 | **Repository Contents** | Root HF weights (`memgate.pt`, `calibrated_thresholds.json`), `fp32/`, `fp16/`, `onnx-int8/`, `evaluation/`, `logs/`, `configs/` |
+| **Author** | `Cyrax321` ([GitHub](https://github.com/Cyrax321/mieu)) |
 | **Intended Scope & Limitations** | Designed for conversational agent memory gating and short-turn fact retrieval (`<= 1024` tokens). Threshold calibration (`calibrated_thresholds.json`) is tuned on the MIEU synthetic + dialogue distribution and may need recalibration for specialized domains. |
+
+## Citation
+
+```bibtex
+@software{{mieu_m1_nano_2026,
+  title={{MIEU-M1-Nano: Multi-Task Gatekeeper, Conflict Reranker and Dense Bi-Encoder for Bi-Temporal Agent Memory}},
+  author={{Cyrax321}},
+  year={{2026}},
+  url={{https://huggingface.co/Cyrax321/MIEU-M1-Nano}}
+}}
+```
 """
 
     return f"""---
+language:
+  - en
 license: apache-2.0
 library_name: transformers
+pipeline_tag: text-generation
+base_model:
+  - {backbone}
+base_model_relation: finetune
+datasets:
+  - nayohan/multi_session_chat
+  - AlekseyKorshuk/persona-chat
+  - YuWangX/Memalpha-full
 tags:
   - mieu
   - agent-memory
   - bi-temporal
+  - long-term-memory
   - structured-output
+  - json
   - gguf
+  - llama-cpp
+  - ollama
+  - dpo
+  - qwen3
+  - edge-ai
+  - small-language-model
 ---
 
 # MIEU-M1-Mini
 
-**MIEU-M1-Mini** is the causal structured-consolidation model of the **MIEU** bi-temporal agent memory architecture. Given a conversational turn, timestamp, and candidate memories retrieved by `MIEU-M1-Nano`, it emits deterministic `E-R-V-T-v1` JSON state transitions (`ADD`, `UPDATE`, `DELETE`, `NOOP`) to maintain a consistent, auditable bi-temporal knowledge store.
+**MIEU-M1-Mini** is the causal structured-consolidation model of the **MIEU** bi-temporal agent memory architecture. Given a conversational turn, timestamp, and candidate memories retrieved by [`MIEU-M1-Nano`](https://huggingface.co/Cyrax321/MIEU-M1-Nano), it emits deterministic `E-R-V-T-v1` JSON state transitions (`ADD`, `UPDATE`, `DELETE`, `NOOP`) to maintain a consistent, auditable bi-temporal knowledge store.
+
+## MIEU-M1 Model Family
+
+| Model | Role | Size | Formats | Link |
+|:------|:-----|:-----|:--------|:-----|
+| **MIEU-M1-Nano** | Gatekeeper, Conflict Reranker & Bi-Encoder | `149M` | FP32, FP16, ONNX | [`Cyrax321/MIEU-M1-Nano`](https://huggingface.co/Cyrax321/MIEU-M1-Nano) |
+| **MIEU-M1-Mini** (this repo) | Bi-Temporal JSON Consolidator (`E-R-V-T-v1`) | `600M` (`749M` pipeline) | FP32, FP16, GGUF | [`Cyrax321/MIEU-M1-Mini`](https://huggingface.co/Cyrax321/MIEU-M1-Mini) |
+| **Source Code & Pipeline** | Training, SQLite Bi-Temporal Store & Eval | — | Python (`Apache-2.0`) | [`github.com/Cyrax321/mieu`](https://github.com/Cyrax321/mieu) |
 
 ## Model Summary
 
@@ -211,20 +290,43 @@ where rejected rollouts $y_l$ are automatically tagged by the deterministic veri
 
 {eval_section}
 
-## Usage
+## Quick Start
 
-### Transformers (PyTorch)
+### 1. Run GGUF Directly with `llama.cpp` or `Ollama`
+```bash
+# llama.cpp (Q4_K_M, ~373 MiB)
+llama-cli -hf Cyrax321/MIEU-M1-Mini:Q4_K_M -p "<turn prompt>" -n 160 --temp 0
+
+# Ollama
+ollama run hf.co/Cyrax321/MIEU-M1-Mini:Q4_K_M
+```
+
+### 2. Run with `transformers` (no extra repo required)
+```python
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+repo_id = "Cyrax321/MIEU-M1-Mini"
+tokenizer = AutoTokenizer.from_pretrained(repo_id)
+model = AutoModelForCausalLM.from_pretrained(repo_id, torch_dtype=torch.float16, device_map="auto").eval()
+
+messages = [
+    {{"role": "user", "content": "Timestamp: 2025-05-01\\nTurn: I moved from Austin to Seattle today."}}
+]
+prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+with torch.inference_mode():
+    out = model.generate(**inputs, max_new_tokens=160, do_sample=False)
+print(tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True))
+```
+
+### 3. Run with Full MIEU Pipeline ([github.com/Cyrax321/mieu](https://github.com/Cyrax321/mieu))
 ```python
 from mieu.memcore import MemCoreConfig, MemCoreEngine
 
 engine = MemCoreEngine("Cyrax321/MIEU-M1-Mini", MemCoreConfig(temperature=0.0))
 batch = engine.consolidate("I moved from Austin to Seattle today.", timestamp="2025-05-01", candidates=[])
 print(batch.to_json())
-```
-
-### llama.cpp (GGUF `Q4_K_M` / `Q8_0`)
-```bash
-llama-cli -m MIEU-M1-Mini-Q4_K_M.gguf -p "<turn prompt>" -n 160 --temp 0
 ```
 
 ---
@@ -234,11 +336,24 @@ llama-cli -m MIEU-M1-Mini-Q4_K_M.gguf -p "<turn prompt>" -n 160 --temp 0
 | Detail | Value |
 |:-------|:------|
 | **Base Backbone** | `{backbone}` (merged SFT + DPO weights) |
+| **Training Datasets** | `nayohan/multi_session_chat`, `AlekseyKorshuk/persona-chat`, `YuWangX/Memalpha-full`, MIEU MemSynth |
 | **SFT Regime** | LoRA (`r=32`, `alpha=64`, `dropout=0.05`, all linear projections, `lr=1.5e-4`, `1` epoch, `max_seq_length=1024`) |
 | **DPO / VO-DPO Regime** | LoRA (`beta=0.1`, `sft_reg_lambda=0.05`, `lr=2.0e-5`, `1` epoch, blended on-policy VO-DPO + offline contrastive pairs) |
 | **Precision & Hardware Profile** | FP16, `sdpa` attention, gradient checkpointing, seed `42` |
 | **Repository Contents** | Root HF weights (`model.safetensors`, `config.json`, tokenizer), `fp32/`, `fp16/`, `gguf/`, `evaluation/`, `logs/`, `configs/` |
+| **Author** | `Cyrax321` ([GitHub](https://github.com/Cyrax321/mieu)) |
 | **Intended Scope & Limitations** | Specialized for structured `E-R-V-T-v1` memory operations in non-thinking mode (`enable_thinking=false`); not intended for general open-ended chat or reasoning tasks. |
+
+## Citation
+
+```bibtex
+@software{{mieu_m1_mini_2026,
+  title={{MIEU-M1-Mini: Bi-Temporal Agent Memory Consolidator with Verifier-Guided DPO}},
+  author={{Cyrax321}},
+  year={{2026}},
+  url={{https://huggingface.co/Cyrax321/MIEU-M1-Mini}}
+}}
+```
 """
 
 
