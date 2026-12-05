@@ -11,6 +11,41 @@ from pathlib import Path
 from typing import Any
 
 
+def _format_eval_section(eval_summary: dict[str, Any] | None) -> str:
+    """Format observed evaluation metrics without fabricating missing fields."""
+    if not eval_summary:
+        return (
+            "_Evaluation metrics have not yet been attached to this bundle. "
+            "Run `python3 evaluation/evaluate.py` and re-publish to populate this section._"
+        )
+
+    rows = []
+    metric_labels = [
+        ("train_accuracy", "Train Accuracy"),
+        ("val_accuracy", "Validation Accuracy"),
+        ("test_accuracy", "Test Accuracy"),
+        ("macro_f1", "Macro F1"),
+        ("binary_f1", "Binary F1"),
+        ("token_f1", "Token F1"),
+        ("precision", "Precision"),
+        ("recall", "Recall"),
+        ("json_validity_rate", "JSON Schema Validity"),
+        ("retrieval_recall_at_8", "Retrieval Recall@8"),
+        ("mrr", "Mean Reciprocal Rank (MRR)"),
+    ]
+    for key, label in metric_labels:
+        val = eval_summary.get(key)
+        if isinstance(val, (int, float)):
+            rows.append(f"| {label} | `{val:.4f}` |")
+
+    table = (
+        "| Metric | Score |\n|:-------|------:|\n" + "\n".join(rows) + "\n\n"
+        if rows
+        else ""
+    )
+    return f"{table}<details>\n<summary>Full Evaluation JSON</summary>\n\n```json\n{json.dumps(eval_summary, indent=2)}\n```\n\n</details>"
+
+
 def build_hf_model_card(
     model_name: str,
     backbone: str,
@@ -18,24 +53,103 @@ def build_hf_model_card(
     eval_summary: dict[str, Any] | None = None,
 ) -> str:
     """Generate structured Hugging Face README.md model card for a specific MIEU variant."""
-    eval_block = json.dumps(eval_summary, indent=2) if eval_summary else "{}"
+    eval_section = _format_eval_section(eval_summary)
+
     if model_name == "MIEU-M1-Nano":
-        formats_block = (
-            "- Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `memgate.pt`, `calibrated_thresholds.json`)\n"
-            "- `fp32/`: Full-precision weights\n"
-            "- `fp16/`: Half-precision weights\n"
-            "- `onnx-int8/`: `mieu_m1_nano_encode_fp32.onnx`, `mieu_m1_nano_encode_int8.onnx`, "
-            "`mieu_m1_nano_conflict_fp32.onnx`, `mieu_m1_nano_conflict_int8.onnx`, `mieu_m1_nano_state_gate.onnx`\n"
-            "- `evaluation/`, `logs/`, `configs/`: Nano metrics, training logs, and model configs"
-        )
-    else:
-        formats_block = (
-            "- Root: Native HF weights (`model.safetensors`, `config.json`, tokenizer, `generation_config.json`)\n"
-            "- `fp32/`: Full-precision weights\n"
-            "- `fp16/`: Half-precision weights\n"
-            "- `gguf/`: `MIEU-M1-Mini-Q4_K_M.gguf`, `MIEU-M1-Mini-Q8_0.gguf`\n"
-            "- `evaluation/`, `logs/`, `configs/`: Mini metrics, SFT/VO-DPO logs, and configs"
-        )
+        return f"""---
+license: apache-2.0
+library_name: transformers
+tags:
+  - mieu
+  - agent-memory
+  - bi-temporal
+  - retrieval
+  - reranker
+  - onnx
+---
+
+# MIEU-M1-Nano
+
+**MIEU-M1-Nano** is the lightweight encoder-side gatekeeper, dense bi-encoder, and conflict reranker of the **MIEU** bi-temporal agent memory architecture. It filters conversational turns before expensive LLM consolidation, retrieves relevant historical memory atoms via hybrid lexical/dense search, scores candidate contradictions, and gates redundant writes in a single compact model.
+
+## Model Summary
+
+| Property | Specification |
+|:---------|:--------------|
+| **Model Variant** | `MIEU-M1-Nano` |
+| **Model Category** | Multi-Task Memory Gatekeeper, Conflict Reranker & Dense Bi-Encoder |
+| **Parameter Count** | {params_str} |
+| **Hidden / Embedding Dim** | `768` hidden -> `256`-d L2-normalized projection |
+| **Max Context Length** | `1024` tokens |
+| **Distribution Formats** | PyTorch (`fp32/`, `fp16/`), ONNX (`onnx-int8/`), `memgate.pt` |
+| **License** | Apache-2.0 |
+
+## Architecture & Pipeline Role
+
+MIEU decouples memory ingestion into a fast gating/retrieval front-end (**MIEU-M1-Nano**) and a structured consolidation back-end (**MIEU-M1-Mini**):
+
+```mermaid
+flowchart LR
+    T["Turn + Timestamp + Context"] --> S1a["Stage 1a: Salience Head & 256-d Bi-Encoder"]
+    S1a -->|"e(x)"| RET["SQLite Hybrid Store (BM25 + Dense RRF, k=12)"]
+    RET -->|"Top-12 candidates"| S15["Stage 1.5: Pairwise Conflict Reranker"]
+    S15 -->|"Top-5 reranked + max conflict"| S1b["Stage 1b: 4-d State-Conditioned Novelty MLP"]
+    S1b -->|"p_write < tau"| SKIP["Skip (NOOP)"]
+    S1b -->|"p_write >= tau"| CORE["Pass to MIEU-M1-Mini (Stage 2)"]
+```
+
+- **Stage 1a (`salience_head` & `embedding_proj`)**: Computes turn salience $\\ell_{{\\text{{sal}}}}$ and an L2-normalized `256`-d dense vector $\\mathbf{{e}}(x)$ from CLS-pooled representations.
+- **Stage 1.5 (`conflict_head`)**: Cross-scores `(turn, candidate)` pairs to surface contradictions and compute $p_{{\\text{{conf}}}}(x, c)$ for reranking.
+- **Stage 1b (`state_gate_head`)**: A `4 -> 16 -> 1` GELU MLP that conditions the final write decision on both turn salience and existing store state (preventing redundant writes when a fact is already captured).
+
+## Mathematical Formulation
+
+### 1. CLS Pooling & L2-Normalized Projection
+Given token representations from the encoder, CLS pooling extracts $\\mathbf{{h}}_{{\\text{{cls}}}} = \\text{{Encoder}}(x)_{{[0]}} \\in \\mathbb{{R}}^{{768}}$ and projects it to a unit-norm retrieval space:
+
+$$\\mathbf{{e}}(x) = \\frac{{W_p \\mathbf{{h}}_{{\\text{{cls}}}} + \\mathbf{{b}}_p}}{{\\|W_p \\mathbf{{h}}_{{\\text{{cls}}}} + \\mathbf{{b}}_p\\|_2}} \\in \\mathbb{{R}}^{{256}}$$
+
+### 2. Hybrid RRF Retrieval & Conflict Reranking
+The SQLite store fuses FTS5 BM25 ranks $r_{{\\text{{bm25}}}}(d)$ and dense cosine ranks $r_{{\\text{{dense}}}}(d)$ via weighted Reciprocal Rank Fusion ($k=60$, $w_{{\\text{{bm25}}}}=0.4$, $w_{{\\text{{dense}}}}=0.6$), then reranks the top-12 candidates using pairwise conflict probability ($w_{{\\text{{rrf}}}}=0.7$, $w_{{\\text{{conf}}}}=0.3$):
+
+$$\\text{{RRF}}(d) = \\frac{{w_{{\\text{{bm25}}}}}}{{k + r_{{\\text{{bm25}}}}(d)}} + \\frac{{w_{{\\text{{dense}}}}}}{{k + r_{{\\text{{dense}}}}(d)}}, \\qquad \\text{{Score}}(x, c) = w_{{\\text{{rrf}}}} \\cdot \\widehat{{\\text{{RRF}}}}(c) + w_{{\\text{{conf}}}} \\cdot p_{{\\text{{conf}}}}(x, c)$$
+
+### 3. State-Conditioned Novelty Gate
+Stage 1b takes a 4-dimensional state feature vector $\\mathbf{{z}}$ combining salience logit, maximum dense similarity to retrieved candidates, maximum conflict probability, and top-1/top-2 similarity gap:
+
+$$\\mathbf{{z}} = \\big[\\ell_{{\\text{{sal}}}}, \\; \\max_k \\mathbf{{e}}(x)^\\top \\mathbf{{e}}(c_k), \\; \\max_k p_{{\\text{{conf}}}}(x, c_k), \\; \\Delta_{{\\text{{sim}}}}\\big] \\in \\mathbb{{R}}^{{4}}, \\qquad p_{{\\text{{write}}}} = \\sigma\\big(\\text{{MLP}}_{{4\\to 16\\to 1}}(\\mathbf{{z}})\\big)$$
+
+### 4. Multi-Task Training Objective
+Trained jointly with Asymmetric Focal Loss ($\\alpha=0.65, \\gamma=2.0$) for salience and state gating, BCE for conflict scoring, in-batch InfoNCE ($\\tau=0.05$) for retrieval, and a cosine anchor loss to a frozen pretrained teacher ($w_{{\\text{{anc}}}}=0.25$):
+
+$$\\mathcal{{L}}_{{\\text{{Focal}}}}(\\ell, y) = -\\alpha_t (1 - p_t)^{{\\gamma}} \\log(p_t), \\qquad \\mathcal{{L}}_{{\\text{{InfoNCE}}}} = -\\frac{{1}}{{B}}\\sum_{{i=1}}^B \\log \\frac{{\\exp(\\mathbf{{e}}_i^\\top \\mathbf{{e}}_i^+ / \\tau)}}{{\\sum_{{j=1}}^B \\exp(\\mathbf{{e}}_i^\\top \\mathbf{{e}}_j^+ / \\tau)}}$$
+
+$$\\mathcal{{L}}_{{\\text{{Anchor}}}} = 1 - \\cos(\\mathbf{{h}}_{{\\text{{cls}}}}, \\mathbf{{h}}_{{\\text{{teacher}}}}), \\qquad \\mathcal{{L}}_{{\\text{{Nano}}}} = \\mathcal{{L}}_{{\\text{{Focal}}}}^{{\\text{{sal}}}} + \\mathcal{{L}}_{{\\text{{Focal}}}}^{{\\text{{sg}}}} + 0.5\\,\\mathcal{{L}}_{{\\text{{BCE}}}}^{{\\text{{conf}}}} + 0.5\\,\\mathcal{{L}}_{{\\text{{InfoNCE}}}} + 0.25\\,\\mathcal{{L}}_{{\\text{{Anchor}}}}$$
+
+## Evaluation Summary
+
+{eval_section}
+
+## Usage
+
+```python
+from mieu.memgate import MemGateModel
+
+gate = MemGateModel.from_pretrained("Cyrax321/MIEU-M1-Nano", map_location="cpu").eval()
+```
+
+---
+
+## Technical Details & Backbone
+
+| Detail | Value |
+|:-------|:------|
+| **Base Backbone** | `{backbone}` |
+| **Training Precision & Profile** | FP16 (`sdpa` attention, seed `42`) |
+| **Optimizer & Schedule** | AdamW (`lr=3e-5`, `weight_decay=0.01`, `warmup_ratio=0.10`, `3` epochs, eff. batch `64`) |
+| **Repository Contents** | Root HF weights (`memgate.pt`, `calibrated_thresholds.json`), `fp32/`, `fp16/`, `onnx-int8/`, `evaluation/`, `logs/`, `configs/` |
+| **Intended Scope & Limitations** | Designed for conversational agent memory gating and short-turn fact retrieval (`<= 1024` tokens). Threshold calibration (`calibrated_thresholds.json`) is tuned on the MIEU synthetic + dialogue distribution and may need recalibration for specialized domains. |
+"""
 
     return f"""---
 license: apache-2.0
@@ -44,26 +158,87 @@ tags:
   - mieu
   - agent-memory
   - bi-temporal
+  - structured-output
+  - gguf
 ---
 
-# {model_name}
+# MIEU-M1-Mini
 
-**{model_name}** is part of the **MIEU** open-weight bi-temporal agent memory model family.
+**MIEU-M1-Mini** is the causal structured-consolidation model of the **MIEU** bi-temporal agent memory architecture. Given a conversational turn, timestamp, and candidate memories retrieved by `MIEU-M1-Nano`, it emits deterministic `E-R-V-T-v1` JSON state transitions (`ADD`, `UPDATE`, `DELETE`, `NOOP`) to maintain a consistent, auditable bi-temporal knowledge store.
 
-## Model Details
-- **Model Family**: MIEU
-- **Model Variant**: {model_name}
-- **Backbone**: `{backbone}`
-- **Parameters**: {params_str}
-- **License**: Apache-2.0
+## Model Summary
 
-## Repository Contents
-{formats_block}
+| Property | Specification |
+|:---------|:--------------|
+| **Model Variant** | `MIEU-M1-Mini` |
+| **Model Category** | Causal Bi-Temporal Memory Consolidator (`E-R-V-T-v1` JSON Generator) |
+| **Parameter Count** | {params_str} |
+| **Schema & Operations** | `E-R-V-T-v1` (`ADD`, `UPDATE`, `DELETE`, `NOOP`) |
+| **Max Context Length** | `2048` tokens (non-thinking deterministic mode, `temperature=0.0`) |
+| **Distribution Formats** | PyTorch HF (`fp32/`, `fp16/`), GGUF (`MIEU-M1-Mini-f16.gguf`, `Q4_K_M`, `Q8_0`) |
+| **License** | Apache-2.0 |
+
+## Architecture & Bi-Temporal Pipeline
+
+**MIEU-M1-Mini** operates as Stage 2 of the MIEU memory system, downstream of `MIEU-M1-Nano` gating and SQLite hybrid retrieval:
+
+```mermaid
+flowchart LR
+    G["MIEU-M1-Nano Gate & Top-5 Reranked Atoms"] --> P["Prompt (Turn + Timestamp + Candidate Atoms + Conflict Probs)"]
+    P --> MINI["MIEU-M1-Mini (Causal Consolidator, non-thinking)"]
+    MINI --> JSON["E-R-V-T-v1 JSON Batch: ADD / UPDATE / DELETE / NOOP"]
+    JSON --> VER["Schema & Temporal Consistency Verifier"]
+    VER --> DB["Bi-Temporal SQLite Store (t_valid, t_invalid, t_ingested)"]
+```
+
+Instead of overwriting facts destructively, every stored atom carries bi-temporal validity intervals $a = (\\text{{id}}, e, r, v, t_{{\\text{{valid}}}}, t_{{\\text{{invalid}}}}, t_{{\\text{{ingested}}}})$. An `UPDATE` or `DELETE` operation soft-invalidates the target atom by setting $t_{{\\text{{invalid}}}} \\leftarrow t_{{\\text{{turn}}}}$ while preserving historical facts for point-in-time queries ($t_{{\\text{{valid}}}} \\le t_q < t_{{\\text{{invalid}}}}$).
+
+## Mathematical Formulation
+
+### 1. Bi-Temporal State Transition Constraint
+For a candidate batch $\\mathcal{{B}} = \\{{o_1, \\dots, o_m\\}}$ applied at turn timestamp $t_{{\\text{{turn}}}}$, the deterministic verifier enforces:
+- `ADD`: $(e, r, v)$ must not duplicate an already-active atom ($t_{{\\text{{invalid}}}} = \\varnothing$).
+- `UPDATE` / `DELETE`: `target_id` must reference an existing active atom, and temporal ordering $t_{{\\text{{valid}}}}(o) \\ge t_{{\\text{{valid}}}}(\\text{{target}})$ must hold.
+
+### 2. Alignment Objective: Contrastive DPO with SFT Regularization
+After LoRA Supervised Fine-Tuning (SFT), `MIEU-M1-Mini` is aligned using Contrastive Direct Preference Optimization (`dpo_with_sft_loss`, $\\beta=0.1$, $\\lambda_{{\\text{{SFT}}}}=0.05$) over offline contrastive pairs blended with on-policy Verifier-Guided DPO (VO-DPO) rollouts:
+
+$$\\mathcal{{L}}_{{\\text{{DPO+SFT}}}}(\\theta) = -\\mathbb{{E}}_{{(x, y_w, y_l)}}\\!\\left[\\log \\sigma\\!\\left(\\beta \\log \\frac{{\\pi_\\theta(y_w \\mid x)}}{{\\pi_{{\\text{{SFT}}}}(y_w \\mid x)}} - \\beta \\log \\frac{{\\pi_\\theta(y_l \\mid x)}}{{\\pi_{{\\text{{SFT}}}}(y_l \\mid x)}}\\right)\\right] + \\lambda_{{\\text{{SFT}}}} \\, \\mathcal{{L}}_{{\\text{{NLL}}}}(\\pi_\\theta; y_w \\mid x)$$
+
+where rejected rollouts $y_l$ are automatically tagged by the deterministic verifier for `json_invalid`, `duplicate_add`, `wrong_target_id`, `hallucinated_delete`, or `missing_update`.
 
 ## Evaluation Summary
-```json
-{eval_block}
+
+{eval_section}
+
+## Usage
+
+### Transformers (PyTorch)
+```python
+from mieu.memcore import MemCoreConfig, MemCoreEngine
+
+engine = MemCoreEngine("Cyrax321/MIEU-M1-Mini", MemCoreConfig(temperature=0.0))
+batch = engine.consolidate("I moved from Austin to Seattle today.", timestamp="2025-05-01", candidates=[])
+print(batch.to_json())
 ```
+
+### llama.cpp (GGUF `Q4_K_M` / `Q8_0`)
+```bash
+llama-cli -m MIEU-M1-Mini-Q4_K_M.gguf -p "<turn prompt>" -n 160 --temp 0
+```
+
+---
+
+## Technical Details & Backbone
+
+| Detail | Value |
+|:-------|:------|
+| **Base Backbone** | `{backbone}` (merged SFT + DPO weights) |
+| **SFT Regime** | LoRA (`r=32`, `alpha=64`, `dropout=0.05`, all linear projections, `lr=1.5e-4`, `1` epoch, `max_seq_length=1024`) |
+| **DPO / VO-DPO Regime** | LoRA (`beta=0.1`, `sft_reg_lambda=0.05`, `lr=2.0e-5`, `1` epoch, blended on-policy VO-DPO + offline contrastive pairs) |
+| **Precision & Hardware Profile** | FP16, `sdpa` attention, gradient checkpointing, seed `42` |
+| **Repository Contents** | Root HF weights (`model.safetensors`, `config.json`, tokenizer), `fp32/`, `fp16/`, `gguf/`, `evaluation/`, `logs/`, `configs/` |
+| **Intended Scope & Limitations** | Specialized for structured `E-R-V-T-v1` memory operations in non-thinking mode (`enable_thinking=false`); not intended for general open-ended chat or reasoning tasks. |
 """
 
 
