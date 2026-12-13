@@ -55,14 +55,66 @@ $$\mathcal{L}_{\text{DPO+SFT}}(\theta) = -\mathbb{E}_{(x, y_w, y_l)}\!\left[\log
 
 ## Quickstart
 
-### Run Directly from Hugging Face
+### Run the published models (any device)
+
+#### MIEU-M1-Nano — Python (gatekeeper / embeddings) or ONNX (no PyTorch needed)
+
+```bash
+git clone https://github.com/Cyrax321/mieu.git
+cd mieu
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[train]"        # PyTorch path (CPU is enough)
+# …or, for ONNX-only inference, the base install already includes onnxruntime:
+# pip install -e .
+```
+
+```python
+from huggingface_hub import snapshot_download
+from mieu.memgate import MemGateModel
+
+model_dir = snapshot_download("Cyrax321/MIEU-M1-Nano")
+gate = MemGateModel.from_pretrained(model_dir, map_location="cpu").eval()
+```
+
+ONNX path (Stage 1a salience + 256-d embeddings, Stage 1.5 conflict,
+Stage 1b state gate) — no PyTorch required:
+
+```python
+import numpy as np
+from tokenizers import Tokenizer
+from mieu.memgate import ONNXMemGate
+
+tok = Tokenizer.from_file("tokenizer.json")  # from the downloaded Nano repo
+enc = tok.encode("I moved from Austin to Seattle today.")
+input_ids = np.array([enc.ids], dtype=np.int64)
+attention_mask = np.ones_like(input_ids)
+
+onnx = ONNXMemGate(
+    encode_onnx_path="onnx-int8/mieu_m1_nano_encode_fp32.onnx",
+    conflict_onnx_path="onnx-int8/mieu_m1_nano_conflict_fp32.onnx",
+    state_gate_onnx_path="onnx-int8/mieu_m1_nano_state_gate.onnx",
+)
+probs, logits, embeddings = onnx.predict(input_ids, attention_mask)
+conflict_probs = onnx.predict_conflict(input_ids, attention_mask)
+# Stage 1b state vector: [salience_logit, max_dense_sim, max_conflict_prob, sim_gap]
+write_probs = onnx.predict_state_change(np.array([[logits[0], 0.5, 0.1, 0.2]], dtype=np.float32))
+```
+
+#### MIEU-M1-Mini — llama.cpp / Ollama (fastest on any machine)
+
 ```bash
 # llama.cpp (MIEU-M1-Mini Q4_K_M, ~373 MiB)
-llama-cli -hf Cyrax321/MIEU-M1-Mini:Q4_K_M -p "<turn prompt>" -n 160 --temp 0
+llama-cli -hf Cyrax321/MIEU-M1-Mini:Q4_K_M -p "<turn prompt>" -n 512 --temp 0
 
 # Ollama
 ollama run hf.co/Cyrax321/MIEU-M1-Mini:Q4_K_M
 ```
+
+> **Token budget:** Mini thinks out loud (`<think>…</think>`) before
+> answering, so give it a generous budget (`-n 512`). At `-n 160` the
+> reasoning block consumes the whole budget and no JSON is emitted.
+> Independent testing found the output is wrapped in a list
+> (`[{"subject": …}]`) rather than a bare object — parse accordingly.
 
 ### Local Development, Evaluation & CLI
 ```bash
