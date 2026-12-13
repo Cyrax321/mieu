@@ -69,11 +69,23 @@ pip install -e ".[train]"        # PyTorch path (CPU is enough)
 ```
 
 ```python
-from huggingface_hub import snapshot_download
+import numpy as np
+from huggingface_hub import hf_hub_download, snapshot_download
 from mieu.memgate import MemGateModel
 
 model_dir = snapshot_download("Cyrax321/MIEU-M1-Nano")
+# MemGateModel.from_pretrained loads a LOCAL directory containing memgate.pt
+# (it does not accept a Hub repo id directly), hence the snapshot above.
 gate = MemGateModel.from_pretrained(model_dir, map_location="cpu").eval()
+
+from transformers import AutoTokenizer
+import torch
+
+tok = AutoTokenizer.from_pretrained(model_dir)
+enc = tok("I moved from Austin to Seattle today.", return_tensors="pt")
+with torch.no_grad():
+    out = gate(**enc)
+print("embedding shape:", out["embedding"].shape)  # torch.Size([1, 256])
 ```
 
 ONNX path (Stage 1a salience + 256-d embeddings, Stage 1.5 conflict,
